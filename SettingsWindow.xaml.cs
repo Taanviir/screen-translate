@@ -1,0 +1,90 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using Microsoft.Win32;
+
+namespace ScreenTranslate;
+
+public partial class SettingsWindow : Window
+{
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "ScreenTranslate";
+    const string AnyLanguage = "Detect automatically";
+    readonly Settings _settings;
+    readonly Func<string?> _apply;
+    Hotkey _screen, _region;
+    string _deepLKey, _googleKey;
+    Engine _shown;
+
+    /// <param name="apply">Saves and applies the settings. Returns a problem to show, or null.</param>
+    public SettingsWindow(Settings settings, Func<string?> apply)
+    {
+        (_settings, _apply, _screen, _region) = (settings, apply, settings.ScreenHotkey, settings.RegionHotkey);
+        (_deepLKey, _googleKey, _shown) = (settings.DeepLKey, settings.GoogleKey, settings.Engine);
+        InitializeComponent();
+        From.ItemsSource = new object[] { AnyLanguage }.Concat(Languages.Readable).ToArray();
+        From.SelectedItem = (object?)settings.Source ?? AnyLanguage;
+        To.ItemsSource = Languages.All;
+        To.SelectedItem = settings.Target;
+        (ScreenKeys.Text, RegionKeys.Text) = (_screen.ToString(), _region.ToString());
+        using var run = Registry.CurrentUser.OpenSubKey(RunKey);
+        Startup.IsChecked = run?.GetValue(RunName) != null;
+        Service.SelectedIndex = (int)settings.Engine;
+        ShowKey();
+    }
+
+    public void Say(string message) => Message.Text = message;
+
+    void ServiceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        KeepKey();
+        _shown = (Engine)Service.SelectedIndex;
+        ShowKey();
+    }
+
+    void KeepKey()
+    {
+        if (_shown == Engine.DeepL) _deepLKey = ApiKey.Password.Trim();
+        if (_shown == Engine.Google) _googleKey = ApiKey.Password.Trim();
+    }
+
+    void ShowKey()
+    {
+        KeyPanel.Visibility = _shown == Engine.Local ? Visibility.Collapsed : Visibility.Visible;
+        ApiKey.Password = _shown == Engine.DeepL ? _deepLKey : _googleKey;
+        KeyHelp.Text = $"Paste your {(_shown == Engine.DeepL ? "DeepL" : "Google Cloud")} API key. Text on your screen will be sent to {(_shown == Engine.DeepL ? "DeepL" : "Google")}.";
+    }
+
+    void RecordHotkey(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.Tab or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) return;
+        e.Handled = true;
+        var hotkey = new Hotkey(Keyboard.Modifiers, key);
+        if ((hotkey.Modifiers & ~ModifierKeys.Shift) == 0 && key is < Key.F1 or > Key.F24)
+        {
+            Say("A shortcut needs Ctrl, Alt or Win.");
+            return;
+        }
+        Say("");
+        if (sender == ScreenKeys) _screen = hotkey;
+        else _region = hotkey;
+        ((TextBox)sender).Text = hotkey.ToString();
+    }
+
+    void SaveClicked(object sender, RoutedEventArgs e)
+    {
+        KeepKey();
+        _settings.From = (From.SelectedItem as Language)?.Code;
+        _settings.To = ((Language)To.SelectedItem).Code;
+        _settings.Engine = _shown;
+        (_settings.DeepLKey, _settings.GoogleKey) = (_deepLKey, _googleKey);
+        (_settings.ScreenHotkey, _settings.RegionHotkey) = (_screen, _region);
+        using (var run = Registry.CurrentUser.CreateSubKey(RunKey))
+        {
+            if (Startup.IsChecked == true) run.SetValue(RunName, $"\"{Environment.ProcessPath}\" --background");
+            else run.DeleteValue(RunName, throwOnMissingValue: false);
+        }
+        if (_apply() is { } problem) Say(problem);
+        else Close();
+    }
+}

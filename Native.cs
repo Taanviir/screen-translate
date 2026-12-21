@@ -1,0 +1,111 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace ScreenTranslate;
+
+static partial class Native
+{
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct BitmapInfo { public int Size, Width, Height; public short Planes, Bits; public int Compression, ImageSize, Xppm, Yppm, Used, Important; }
+
+    [LibraryImport("user32.dll")] private static partial int GetCursorPos(out Point p);
+    [LibraryImport("user32.dll")] private static partial nint MonitorFromPoint(Point p, uint flags);
+    [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")] private static partial int GetMonitorInfo(nint monitor, ref MonitorInfo info);
+    [LibraryImport("user32.dll")] private static partial nint GetDC(nint hwnd);
+    [LibraryImport("user32.dll")] private static partial int ReleaseDC(nint hwnd, nint dc);
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static partial nint GetWindowLongPtr(nint hwnd, int index);
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static partial nint SetWindowLongPtr(nint hwnd, int index, nint value);
+    [LibraryImport("user32.dll", SetLastError = true)] private static partial int SetWindowDisplayAffinity(nint hwnd, uint affinity);
+    [LibraryImport("user32.dll")] private static partial int SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, uint flags);
+    [LibraryImport("user32.dll")] private static partial int RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
+    [LibraryImport("user32.dll")] private static partial int UnregisterHotKey(nint hwnd, int id);
+    [LibraryImport("gdi32.dll")] private static partial nint CreateCompatibleDC(nint dc);
+    [LibraryImport("gdi32.dll")] private static partial int DeleteDC(nint dc);
+    [LibraryImport("gdi32.dll")] private static partial nint CreateDIBSection(nint dc, ref BitmapInfo info, uint usage, out nint bits, nint section, uint offset);
+    [LibraryImport("gdi32.dll")] private static partial nint SelectObject(nint dc, nint obj);
+    [LibraryImport("gdi32.dll")] private static partial int DeleteObject(nint obj);
+    [LibraryImport("gdi32.dll", SetLastError = true)] private static partial int BitBlt(nint dst, int x, int y, int w, int h, nint src, int sx, int sy, uint rop);
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateJobObjectW")] private static partial nint CreateJobObject(nint attributes, nint name);
+    [LibraryImport("kernel32.dll")] private static unsafe partial int SetInformationJobObject(nint job, int infoClass, void* info, int length);
+    [LibraryImport("kernel32.dll")] private static partial int AssignProcessToJobObject(nint job, nint process);
+
+    public static Box MonitorUnderCursor()
+    {
+        GetCursorPos(out var p);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        GetMonitorInfo(MonitorFromPoint(p, 2), ref info);
+        var m = info.Monitor;
+        return new Box(m.L, m.T, m.R - m.L, m.B - m.T);
+    }
+
+    public static Frame Capture(Box area)
+    {
+        var screen = GetDC(0);
+        var memory = CreateCompatibleDC(screen);
+        var info = new BitmapInfo { Size = Marshal.SizeOf<BitmapInfo>(), Width = area.W, Height = -area.H, Planes = 1, Bits = 32 };
+        var bitmap = CreateDIBSection(screen, ref info, 0, out var bits, 0, 0);
+        var previous = SelectObject(memory, bitmap);
+        try
+        {
+            const uint SrcCopy = 0x00CC0020;
+            if (BitBlt(memory, 0, 0, area.W, area.H, screen, area.X, area.Y, SrcCopy) == 0)
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), "Windows refused the screen capture.");
+            var pixels = new byte[area.W * area.H * 4];
+            Marshal.Copy(bits, pixels, 0, pixels.Length);
+            return new Frame(pixels, area.W, area.H);
+        }
+        finally
+        {
+            SelectObject(memory, previous);
+            DeleteObject(bitmap);
+            DeleteDC(memory);
+            ReleaseDC(0, screen);
+        }
+    }
+
+    /// <summary>Lets clicks through and keeps the window out of screen captures, ours included.</summary>
+    public static bool MakeOverlay(nint hwnd)
+    {
+        const int ExStyle = -20, Transparent = 0x20, ToolWindow = 0x80, Layered = 0x80000, NoActivate = 0x8000000;
+        const uint ExcludeFromCapture = 0x11;
+        SetWindowLongPtr(hwnd, ExStyle, GetWindowLongPtr(hwnd, ExStyle) | Transparent | ToolWindow | Layered | NoActivate);
+        return SetWindowDisplayAffinity(hwnd, ExcludeFromCapture) != 0;
+    }
+
+    public static void Place(nint hwnd, Box area, bool activate)
+    {
+        const nint TopMost = -1;
+        const uint NoActivate = 0x10;
+        SetWindowPos(hwnd, TopMost, area.X, area.Y, area.W, area.H, activate ? 0 : NoActivate);
+    }
+
+    public static bool Register(nint hwnd, int id, Hotkey hotkey)
+    {
+        const uint NoRepeat = 0x4000;
+        var key = (uint)System.Windows.Input.KeyInterop.VirtualKeyFromKey(hotkey.Key);
+        return RegisterHotKey(hwnd, id, (uint)hotkey.Modifiers | NoRepeat, key) != 0;
+    }
+
+    public static void Unregister(nint hwnd, int id) => UnregisterHotKey(hwnd, id);
+
+    static readonly nint Job = CreateKillOnCloseJob();
+
+    /// <summary>Ties a child process to ours, so it cannot outlive a crash.</summary>
+    public static void KillWithUs(Process process) => AssignProcessToJobObject(Job, process.Handle);
+
+    static unsafe nint CreateKillOnCloseJob()
+    {
+        const int ExtendedLimits = 9, Length = 144, LimitFlagsOffset = 16;
+        const uint KillOnJobClose = 0x2000;
+        var job = CreateJobObject(0, 0);
+        var info = stackalloc byte[Length];
+        new Span<byte>(info, Length).Clear();
+        *(uint*)(info + LimitFlagsOffset) = KillOnJobClose;
+        SetInformationJobObject(job, ExtendedLimits, info, Length);
+        return job;
+    }
+}

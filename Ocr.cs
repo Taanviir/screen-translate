@@ -1,0 +1,257 @@
+using System.Collections.Concurrent;
+using Microsoft.ML.OnnxRuntime;
+using Microsoft.ML.OnnxRuntime.Tensors;
+
+namespace ScreenTranslate;
+
+public sealed record TextLine(string Text, Box Box, float Confidence);
+
+/// <summary>PP-OCR detection and recognition. Pre- and post-processing follow RapidOCR's defaults.</summary>
+public sealed class Ocr
+{
+    const float PixelThreshold = 0.3f, BoxThreshold = 0.5f, UnclipRatio = 1.6f, TextThreshold = 0.6f, SureThreshold = 0.9f;
+    const int RecHeight = 48, BatchSize = 8, MinBatchWidth = 320, MaxLineWidth = 2400, ScriptSamples = 8;
+
+    /// <summary>One thread pool for all models. With a pool each, the idle ones spin and starve the one that is working.</summary>
+    static Ocr()
+    {
+        var threads = new OrtThreadingOptions { GlobalSpinControl = false };
+        var options = new EnvironmentCreationOptions { logId = "ocr", logLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING, threadOptions = threads };
+        OrtEnv.CreateInstanceWithOptions(ref options);
+    }
+
+    static InferenceSession Open(string model)
+    {
+        using var options = new SessionOptions();
+        options.DisablePerSessionThreads();
+        return new InferenceSession(Assets.OcrModel(model), options);
+    }
+
+    readonly Lazy<InferenceSession> _detector = new(() => Open(Assets.Detector));
+    readonly ConcurrentDictionary<string, Lazy<Recognizer>> _recognizers = new();
+    readonly HashSet<string> _scriptsSeen = [];
+    readonly Lock _reading = new();
+    CancellationToken _cancel;
+
+    /// <param name="pack">The recognizer to use, or null to work out the script from the text itself.</param>
+    public List<TextLine> Read(Frame frame, string? pack, CancellationToken ct = default)
+    {
+        // A stopped session can still be reading when the next one starts.
+        using var _ = _reading.EnterScope();
+        _cancel = ct;
+        ct.ThrowIfCancellationRequested();
+        var boxes = Detect(frame);
+        var crops = boxes.Select(b => LineImage(frame.Crop(b))).ToArray();
+        var read = pack == null ? ReadAnyScript(crops) : Recognize(pack, crops);
+        return boxes.Zip(read, (box, r) => new TextLine(r.Text.Trim(), box, r.Confidence))
+            .Where(l => l.Text.Length > 0 && l.Confidence >= TextThreshold).ToList();
+    }
+
+    /// <summary>Tells each line's script from its first few characters, then reads the whole line once with the right model.</summary>
+    (string Text, float Confidence)[] ReadAnyScript(Frame[] crops)
+    {
+        var starts = crops.Select(c => c.Crop(new Box(0, 0, Math.Min(c.W, c.H * MinBatchWidth / RecHeight), c.H))).ToArray();
+        var read = Recognize(Languages.Main, starts);
+        var packs = Enumerable.Repeat(Languages.Main, crops.Length).ToArray();
+
+        Try(_scriptsSeen);
+        var samples = Unsure().OrderByDescending(i => crops[i].W).Take(ScriptSamples).ToArray();
+        if (samples.Length > 0)
+        {
+            var sampleStarts = samples.Select(i => starts[i]).ToArray();
+            var tried = Languages.ScriptPacks.Select(p => (Pack: p, Read: Recognize(p, sampleStarts))).ToArray();
+            var found = new HashSet<string>();
+            for (int s = 0; s < samples.Length; s++)
+            {
+                int best = MostCredible([read[samples[s]], .. tried.Select(t => t.Read[s])]);
+                if (best > 0) found.Add(tried[best - 1].Pack);
+            }
+            found.ExceptWith(_scriptsSeen);
+            Try(found);
+            _scriptsSeen.UnionWith(found);
+        }
+
+        foreach (var group in Enumerable.Range(0, crops.Length).Where(i => starts[i].W < crops[i].W).GroupBy(i => packs[i]))
+        {
+            var indices = group.ToArray();
+            var full = Recognize(group.Key, indices.Select(i => crops[i]).ToArray());
+            for (int j = 0; j < indices.Length; j++) read[indices[j]] = full[j];
+        }
+        return read;
+
+        int[] Unsure() => Enumerable.Range(0, crops.Length).Where(i => IsUnsure(read[i], starts[i], packs[i])).ToArray();
+
+        void Try(IEnumerable<string> candidates)
+        {
+            var unsure = Unsure();
+            var unsureStarts = unsure.Select(i => starts[i]).ToArray();
+            foreach (var pack in candidates)
+            {
+                var other = Recognize(pack, unsureStarts);
+                for (int u = 0; u < unsure.Length; u++)
+                    if (MostCredible([read[unsure[u]], other[u]]) == 1) (read[unsure[u]], packs[unsure[u]]) = (other[u], pack);
+            }
+        }
+    }
+
+    /// <summary>The main model misreads letters it does not know, or skips them, which leaves too little text for the width.</summary>
+    static bool IsUnsure((string Text, float Confidence) read, Frame crop, string pack) =>
+        read.Confidence < SureThreshold || read.Text.Length < crop.W * 0.6 / crop.H
+        || pack == Languages.Main && read.Text.Any(IsGreekOrCyrillic);
+
+    /// <summary>
+    /// A model that does not know a script skips its letters and stays confident about the punctuation,
+    /// so confidence only counts between readings that found a similar number of letters.
+    /// </summary>
+    static int MostCredible((string Text, float Confidence)[] readings)
+    {
+        int most = readings.Max(r => Letters(r.Text));
+        return Enumerable.Range(0, readings.Length).Where(i => Letters(readings[i].Text) >= most * 0.7).MaxBy(i => readings[i].Confidence);
+    }
+
+    static int Letters(string text) => text.Count(char.IsLetterOrDigit);
+    static bool IsGreekOrCyrillic(char c) => c is >= '\u0370' and <= '\u052F';
+
+    (string Text, float Confidence)[] Recognize(string pack, Frame[] crops) =>
+        _recognizers.GetOrAdd(pack, p => new(() => new Recognizer(p))).Value.Read(crops, _cancel);
+
+    List<Box> Detect(Frame frame)
+    {
+        int w = (frame.W + 31) / 32 * 32, h = (frame.H + 31) / 32 * 32;
+        var input = new DenseTensor<float>([1, 3, h, w]);
+        Fill(input.Buffer.Span, frame, w, h, 0);
+        var session = _detector.Value;
+        using var output = session.Run([NamedOnnxValue.CreateFromTensor(session.InputNames[0], input)]);
+        var map = ((DenseTensor<float>)output[0].AsTensor<float>()).Buffer.Span;
+
+        var boxes = new List<Box>();
+        var seen = new bool[w * h];
+        var stack = new Stack<int>();
+        for (int start = 0; start < map.Length; start++)
+        {
+            if (seen[start] || map[start] <= PixelThreshold) continue;
+            int x0 = w, y0 = h, x1 = 0, y1 = 0, count = 0;
+            float sum = 0;
+            seen[start] = true;
+            stack.Push(start);
+            while (stack.TryPop(out int i))
+            {
+                int x = i % w, y = i / w;
+                x0 = Math.Min(x0, x); x1 = Math.Max(x1, x);
+                y0 = Math.Min(y0, y); y1 = Math.Max(y1, y);
+                sum += map[i];
+                count++;
+                for (int ny = Math.Max(0, y - 1); ny <= Math.Min(h - 1, y + 1); ny++)
+                    for (int nx = Math.Max(0, x - 1); nx <= Math.Min(w - 1, x + 1); nx++)
+                    {
+                        int n = ny * w + nx;
+                        if (seen[n] || map[n] <= PixelThreshold) continue;
+                        seen[n] = true;
+                        stack.Push(n);
+                    }
+            }
+            int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+            if (Math.Min(bw, bh) < 3 || sum / count < BoxThreshold) continue;
+            int grow = (int)MathF.Round(bw * bh * UnclipRatio / (2f * (bw + bh)));
+            var box = new Box(x0, y0, Math.Min(bw, frame.W - x0), Math.Min(bh, frame.H - y0));
+            if (box.W > 0 && box.H > 0) boxes.Add(box.Grow(grow, frame.W, frame.H));
+        }
+        return boxes;
+    }
+
+    static Frame LineImage(Frame crop)
+    {
+        if (crop.H >= crop.W * 1.5) crop = crop.Rotate90CounterClockwise();
+        while (crop.H >= RecHeight * 2) crop = crop.Halve();
+        return crop;
+    }
+
+    /// <summary>Writes the image as normalised planar BGR at the top left; the rest stays zero.</summary>
+    static void Fill(Span<float> planes, Frame image, int width, int height, int offset)
+    {
+        int area = width * height;
+        for (int y = 0; y < image.H; y++)
+            for (int x = 0; x < image.W; x++)
+                for (int c = 0; c < 3; c++)
+                    planes[offset + c * area + y * width + x] = image.Pixels[(y * image.W + x) * 4 + c] / 127.5f - 1;
+    }
+
+    sealed class Recognizer
+    {
+        readonly InferenceSession _session;
+        readonly string[] _characters;
+        readonly bool _rightToLeft;
+
+        public Recognizer(string pack)
+        {
+            _session = Open(pack);
+            _characters = ["", .. _session.ModelMetadata.CustomMetadataMap["character"].TrimEnd('\n').Split('\n'), " "];
+            _rightToLeft = Languages.IsRightToLeftPack(pack);
+        }
+
+        public (string Text, float Confidence)[] Read(Frame[] crops, CancellationToken ct)
+        {
+            var result = new (string, float)[crops.Length];
+            var byWidth = Enumerable.Range(0, crops.Length).OrderBy(i => ScaledWidth(crops[i])).ToArray();
+            foreach (var batch in byWidth.Chunk(BatchSize))
+            {
+                ct.ThrowIfCancellationRequested();
+                int width = Math.Max(MinBatchWidth, ScaledWidth(crops[batch[^1]]));
+                var input = new DenseTensor<float>([batch.Length, 3, RecHeight, width]);
+                for (int b = 0; b < batch.Length; b++)
+                    Resample(crops[batch[b]], input.Buffer.Span[(b * 3 * RecHeight * width)..], width);
+                using var output = _session.Run([NamedOnnxValue.CreateFromTensor(_session.InputNames[0], input)]);
+                var scores = (DenseTensor<float>)output[0].AsTensor<float>();
+                for (int b = 0; b < batch.Length; b++) result[batch[b]] = Decode(scores, b);
+            }
+            return result;
+        }
+
+        static int ScaledWidth(Frame f) => Math.Clamp((int)Math.Ceiling(f.W * (double)RecHeight / f.H), 1, MaxLineWidth);
+
+        static void Resample(Frame f, Span<float> planes, int width)
+        {
+            int scaled = ScaledWidth(f), area = width * RecHeight;
+            float sx = f.W / (float)scaled, sy = f.H / (float)RecHeight;
+            for (int y = 0; y < RecHeight; y++)
+            {
+                float fy = Math.Clamp((y + 0.5f) * sy - 0.5f, 0, f.H - 1);
+                int y0 = (int)fy, y1 = Math.Min(y0 + 1, f.H - 1);
+                for (int x = 0; x < scaled; x++)
+                {
+                    float fx = Math.Clamp((x + 0.5f) * sx - 0.5f, 0, f.W - 1);
+                    int x0 = (int)fx, x1 = Math.Min(x0 + 1, f.W - 1);
+                    for (int c = 0; c < 3; c++)
+                    {
+                        float top = f.Pixels[(y0 * f.W + x0) * 4 + c] * (1 - fx + x0) + f.Pixels[(y0 * f.W + x1) * 4 + c] * (fx - x0);
+                        float bottom = f.Pixels[(y1 * f.W + x0) * 4 + c] * (1 - fx + x0) + f.Pixels[(y1 * f.W + x1) * 4 + c] * (fx - x0);
+                        planes[c * area + y * width + x] = (top * (1 - fy + y0) + bottom * (fy - y0)) / 127.5f - 1;
+                    }
+                }
+            }
+        }
+
+        (string, float) Decode(DenseTensor<float> scores, int row)
+        {
+            int steps = scores.Dimensions[1], classes = scores.Dimensions[2], previous = 0, kept = 0;
+            if (classes != _characters.Length)
+                throw new InvalidOperationException($"The OCR model has {classes} classes but {_characters.Length} characters.");
+            var characters = new List<string>();
+            float total = 0;
+            for (int t = 0; t < steps; t++)
+            {
+                var step = scores.Buffer.Span.Slice((row * steps + t) * classes, classes);
+                int best = System.Numerics.Tensors.TensorPrimitives.IndexOfMax(step);
+                if (best != 0 && best != previous)
+                {
+                    characters.Add(_characters[best]);
+                    total += step[best];
+                    kept++;
+                }
+                previous = best;
+            }
+            var text = _rightToLeft ? Bidi.ToLogicalOrder(characters) : string.Concat(characters);
+            return (text, kept == 0 ? 0 : total / kept);
+        }
+    }
+}

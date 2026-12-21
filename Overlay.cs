@@ -1,0 +1,109 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+
+namespace ScreenTranslate;
+
+/// <summary>A translated patch in capture coordinates, coloured like the text it covers.</summary>
+public sealed record Patch(string Text, Box Box, Box Room, int LineHeight, int Lines, Color Background, Color Foreground);
+
+/// <summary>Draws patches over the screen. It works in physical pixels and undoes the DPI scale itself.</summary>
+public sealed class PatchView : FrameworkElement
+{
+    static readonly Typeface Font = new("Segoe UI, Yu Gothic UI, Microsoft YaHei UI, Malgun Gothic, Nirmala UI, Leelawadee UI");
+    const double MinimumSize = 9;
+
+    IReadOnlyCollection<Patch> _patches = [];
+    string? _status;
+    bool _rightToLeft, _border;
+
+    public void Show(IReadOnlyCollection<Patch> patches, string? status, bool rightToLeft, bool border)
+    {
+        (_patches, _status, _rightToLeft, _border) = (patches, status, rightToLeft, border);
+        InvalidateVisual();
+    }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        dc.PushTransform(new ScaleTransform(1 / dpi.DpiScaleX, 1 / dpi.DpiScaleY));
+        double width = ActualWidth * dpi.DpiScaleX, height = ActualHeight * dpi.DpiScaleY;
+        if (_border) dc.DrawRectangle(null, new Pen(new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6)), 2), new Rect(1, 1, Math.Max(0, width - 2), Math.Max(0, height - 2)));
+        foreach (var patch in _patches) Draw(dc, patch);
+        if (_status != null) DrawStatus(dc, _status, width);
+        dc.Pop();
+    }
+
+    void Draw(DrawingContext dc, Patch p)
+    {
+        var text = Fit(p);
+        double textWidth = Math.Min(text.Width, text.MaxTextWidth);
+        var area = new Rect(p.Box.X, p.Box.Y, Math.Max(p.Box.W, textWidth + 4), Math.Max(p.Box.H, text.Height));
+        if (_rightToLeft && area.Right > p.Box.Right) area.X = p.Box.Right - area.Width;
+        dc.DrawRoundedRectangle(new SolidColorBrush(p.Background), null, area, 3, 3);
+        double x = _rightToLeft ? area.Right - 2 - text.MaxTextWidth : area.X + 2;
+        dc.DrawText(text, new Point(_rightToLeft ? x + text.MaxTextWidth : x, area.Y + (area.Height - text.Height) / 2));
+    }
+
+    /// <summary>Starts at the size of the original text, then uses free space beside it, and only then shrinks.</summary>
+    FormattedText Fit(Patch p)
+    {
+        double size = Math.Max(MinimumSize, p.LineHeight * 0.68);
+        while (true)
+        {
+            var text = Format(p.Text, size, new SolidColorBrush(p.Foreground));
+            if (Fits(p.Box) || Fits(p.Room) || size <= MinimumSize) return text;
+            size = Math.Max(MinimumSize, size * 0.92);
+
+            bool Fits(Box box)
+            {
+                text.MaxTextWidth = Math.Max(20, box.W - 4);
+                return text.MinWidth <= text.MaxTextWidth && text.Height <= Math.Max(box.H, size * 1.5);
+            }
+        }
+    }
+
+    void DrawStatus(DrawingContext dc, string status, double width)
+    {
+        var text = Format(status, 18, Brushes.White);
+        text.MaxTextWidth = Math.Max(60, width - 40);
+        text.FlowDirection = FlowDirection.LeftToRight;
+        double w = text.Width + 32;
+        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xE6, 0x1F, 0x1F, 0x23)), null, new Rect((width - w) / 2, 12, w, text.Height + 14), 10, 10);
+        dc.DrawText(text, new Point((width - w) / 2 + 16, 19));
+    }
+
+    FormattedText Format(string text, double size, Brush brush) =>
+        new(text, CultureInfo.CurrentUICulture, _rightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight, Font, size, brush, 1);
+}
+
+public sealed class OverlayWindow : Window
+{
+    public readonly PatchView View = new();
+    readonly Box _area;
+
+    public OverlayWindow(Box area)
+    {
+        _area = area;
+        Title = "Screen Translate overlay";
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        Topmost = true;
+        IsHitTestVisible = false;
+        Content = View;
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (!Native.MakeOverlay(hwnd))
+            throw new InvalidOperationException("Screen Translate needs Windows 10 version 2004 or later.");
+        Native.Place(hwnd, _area, activate: false);
+    }
+}

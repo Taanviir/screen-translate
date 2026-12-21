@@ -1,0 +1,67 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Windows.Input;
+
+namespace ScreenTranslate;
+
+public enum Engine { Local, DeepL, Google }
+
+public sealed record Hotkey(ModifierKeys Modifiers, Key Key)
+{
+    public override string ToString()
+    {
+        var parts = new List<string>();
+        if (Modifiers.HasFlag(ModifierKeys.Control)) parts.Add("Ctrl");
+        if (Modifiers.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
+        if (Modifiers.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");
+        if (Modifiers.HasFlag(ModifierKeys.Windows)) parts.Add("Win");
+        parts.Add(Key is >= Key.D0 and <= Key.D9 ? Key.ToString()[1..] : Key.ToString());
+        return string.Join("+", parts);
+    }
+}
+
+public sealed class Settings
+{
+    public static readonly string Folder = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScreenTranslate");
+    static readonly string FilePath = Path.Combine(Folder, "settings.json");
+    static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
+
+    public string? From { get; set; }
+    public string To { get; set; } = "en";
+    public Engine Engine { get; set; } = Engine.Local;
+    public Hotkey ScreenHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.T);
+    public Hotkey RegionHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.R);
+    public string? DeepLKeyEncrypted { get; set; }
+    public string? GoogleKeyEncrypted { get; set; }
+
+    [JsonIgnore] public string DeepLKey { get => Decrypt(DeepLKeyEncrypted); set => DeepLKeyEncrypted = Encrypt(value); }
+    [JsonIgnore] public string GoogleKey { get => Decrypt(GoogleKeyEncrypted); set => GoogleKeyEncrypted = Encrypt(value); }
+    [JsonIgnore] public Language Target => Languages.Find(To) ?? Languages.Find("en")!;
+    [JsonIgnore] public Language? Source => Languages.Find(From);
+
+    public static Settings Load()
+    {
+        try { return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Json) ?? new(); }
+        catch (Exception e) when (e is IOException or JsonException) { return new(); }
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(Folder);
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+    }
+
+    static string? Encrypt(string value) => value.Length == 0 ? null
+        : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
+
+    static string Decrypt(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(value), null, DataProtectionScope.CurrentUser)); }
+        catch (Exception e) when (e is CryptographicException or FormatException) { return ""; }
+    }
+}

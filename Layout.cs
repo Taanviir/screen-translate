@@ -1,0 +1,75 @@
+namespace ScreenTranslate;
+
+/// <summary>Text to translate as one unit: a label, or a paragraph that wrapped over several lines.</summary>
+public sealed record TextBlock(string Text, Box Box, int LineHeight, int Lines);
+
+public static class Layout
+{
+    public static List<TextBlock> Group(IEnumerable<TextLine> lines)
+    {
+        var columns = new List<List<TextLine>>();
+        foreach (var line in lines.OrderBy(l => l.Box.Y).ThenBy(l => l.Box.X))
+        {
+            var column = columns.Where(c => Follows(c[^1].Box, line.Box)).MinBy(c => line.Box.Y - c[^1].Box.Bottom);
+            if (column != null) column.Add(line);
+            else columns.Add([line]);
+        }
+        return columns.SelectMany(SplitWhereNotWrapped).OrderBy(b => b.Box.Y).ToList();
+    }
+
+    static bool Follows(Box above, Box below)
+    {
+        int height = Math.Min(above.H, below.H);
+        bool sameSize = Math.Max(above.H, below.H) < height * 1.4;
+        int gap = below.Y - above.Bottom;
+        bool aligned = Math.Abs(above.X - below.X) < height || Math.Abs(above.Right - below.Right) < height
+            || Math.Abs(above.X + above.Right - below.X - below.Right) < height * 2;
+        return sameSize && gap > -height * 0.6 && gap < height * 0.7 && aligned && below.W > below.H && above.W > above.H;
+    }
+
+    /// <summary>
+    /// A line wrapped only if the next line's first word would not have fitted after it. That keeps lists apart,
+    /// as does treating columns too narrow for prose as menus.
+    /// </summary>
+    static IEnumerable<TextBlock> SplitWhereNotWrapped(List<TextLine> column)
+    {
+        int width = column.Max(l => l.Box.W);
+        bool prose = column.Max(l => l.Text.Length) >= (IsUnspaced(column[0].Text) ? 10 : 24);
+        var paragraph = new List<TextLine> { column[0] };
+        for (int i = 1; i < column.Count; i++)
+        {
+            var next = column[i];
+            bool wrapped = prose && column[i - 1].Box.W + FirstWordWidth(next) > width;
+            if (!wrapped)
+            {
+                yield return Join(paragraph);
+                paragraph = [];
+            }
+            paragraph.Add(next);
+        }
+        yield return Join(paragraph);
+    }
+
+    static double FirstWordWidth(TextLine line)
+    {
+        double perCharacter = line.Box.W / (double)line.Text.Length;
+        int space = line.Text.IndexOf(' ');
+        if (IsUnspaced(line.Text)) return perCharacter * 2.5;
+        return (space < 0 ? line.Text.Length : space + 1) * perCharacter;
+    }
+
+    static TextBlock Join(List<TextLine> lines)
+    {
+        var text = lines[0].Text;
+        foreach (var line in lines.Skip(1))
+            text = IsUnspaced(text) && IsUnspaced(line.Text) ? text + line.Text
+                : text.EndsWith('-') && text.Length > 1 && char.IsLetter(text[^2]) && char.IsLower(line.Text[0]) ? text[..^1] + line.Text
+                : text + " " + line.Text;
+        var box = lines.Select(l => l.Box).Aggregate((a, b) => a.Union(b));
+        return new TextBlock(text, box, (int)lines.Average(l => Math.Min(l.Box.H, l.Box.W)), lines.Count);
+    }
+
+    /// <summary>Chinese, Japanese and Thai do not put spaces between words.</summary>
+    static bool IsUnspaced(string text) =>
+        text.Count(c => c is >= '\u3040' and <= '\u30FF' or >= '\u3400' and <= '\u9FFF' or >= '\u0E00' and <= '\u0E7F') * 2 > text.Length;
+}
