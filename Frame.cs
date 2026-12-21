@@ -51,6 +51,26 @@ public sealed record Frame(byte[] Pixels, int W, int H)
         return new Frame(result, b.W, b.H);
     }
 
+    /// <summary>Cuts plain margins, so the same text gives the same image wherever it was found.</summary>
+    public Frame TrimMargins()
+    {
+        var pixels = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>(Pixels.AsSpan());
+        int background = pixels[0], x0 = W, y0 = H, x1 = -1, y1 = -1;
+        for (int y = 0; y < H; y++)
+        {
+            var row = pixels.Slice(y * W, W);
+            int first = row.IndexOfAnyExcept(background);
+            if (first < 0) continue;
+            x0 = Math.Min(x0, first);
+            x1 = Math.Max(x1, row.LastIndexOfAnyExcept(background));
+            y0 = Math.Min(y0, y);
+            y1 = y;
+        }
+        return x1 < 0 ? this : Crop(new Box(x0, y0, x1 - x0 + 1, y1 - y0 + 1));
+    }
+
+    public byte[] WithSize() => [.. BitConverter.GetBytes(W), .. BitConverter.GetBytes(H), .. Pixels];
+
     public Frame Rotate90CounterClockwise()
     {
         var result = new byte[Pixels.Length];
@@ -72,6 +92,16 @@ public sealed record Frame(byte[] Pixels, int W, int H)
                     result[(y * w + x) * 4 + c] = (byte)((Pixels[i] + Pixels[i + 4] + Pixels[i + W * 4] + Pixels[i + W * 4 + 4] + 2) / 4);
                 }
         return new Frame(result, w, h);
+    }
+
+    public bool Differs(Frame previous, Box box)
+    {
+        for (int y = box.Y; y < box.Bottom; y++)
+        {
+            int start = (y * W + box.X) * 4;
+            if (!Pixels.AsSpan(start, box.W * 4).SequenceEqual(previous.Pixels.AsSpan(start, box.W * 4))) return true;
+        }
+        return false;
     }
 
     /// <summary>Tiles that differ from <paramref name="previous"/>, ignoring changes as thin as a blinking caret.</summary>

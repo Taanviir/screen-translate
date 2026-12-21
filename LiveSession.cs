@@ -8,15 +8,24 @@ namespace ScreenTranslate;
 /// </summary>
 public sealed class LiveSession
 {
-    static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(150), Settle = TimeSpan.FromMilliseconds(250), LongestWait = TimeSpan.FromMilliseconds(1200);
+    static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(150), Settle = TimeSpan.FromMilliseconds(250), Quiet = TimeSpan.FromSeconds(1), LongestWait = TimeSpan.FromMilliseconds(800);
+
+    /// <summary>An area that keeps changing without ever needing translation rests for this many times as long as reading it took.</summary>
+    const int RestFactor = 10, DullReadsBeforeRest = 3;
+    static readonly TimeSpan LongestRest = TimeSpan.FromSeconds(4), Forget = TimeSpan.FromSeconds(10), UsefulFor = TimeSpan.FromSeconds(60), Recent = TimeSpan.FromSeconds(3);
 
     const int MergeWithin = 48;
+
+    sealed record Pending(Box Box, List<Box> Tiles, TimeSpan First, TimeSpan Last);
+    sealed record History(int DullReads, TimeSpan ReadAt, TimeSpan RestUntil, TimeSpan UsefulUntil);
 
     sealed class Item(TextBlock block, Patch patch)
     {
         public readonly TextBlock Block = block;
         public Patch Patch = patch;
         public bool Translated;
+        /// <summary>The same text was found again after the picture behind it changed, as with subtitles. Only a new reading may remove it.</summary>
+        public bool Steady;
         public readonly CancellationTokenSource Cancel = new();
     }
 
@@ -32,6 +41,9 @@ public sealed class LiveSession
     readonly CancellationTokenSource _stop = new();
     readonly OverlayWindow _overlay;
     readonly List<Item> _items = [];
+    readonly List<(TextBlock Block, TimeSpan At)> _justRemoved = [];
+    readonly Dictionary<Box, History> _tiles = [];
+    readonly Stopwatch _clock = Stopwatch.StartNew();
     string? _status, _error;
 
     public LiveSession(Box area, bool border, Ocr ocr, ITranslator translator, Settings settings, Dictionary<string, string> cache)
@@ -71,37 +83,81 @@ public sealed class LiveSession
     async Task WatchAsync(Task ready)
     {
         var ct = _stop.Token;
-        Frame? previous = null;
-        List<Box> dirty = [new Box(0, 0, _area.W, _area.H)];
-        var sinceChange = Stopwatch.StartNew();
-        var sinceDirty = Stopwatch.StartNew();
+        var previous = await Task.Run(() => Native.Capture(_area), ct);
+        await ReadAsync(previous, new Box(0, 0, _area.W, _area.H), ready, ct);
+        List<Pending> dirty = [];
         while (true)
         {
-            var frame = await Task.Run(() => Native.Capture(_area), ct);
-            if (previous != null)
-            {
-                var changed = await Task.Run(() => frame.ChangedTiles(previous), ct);
-                if (changed.Count > 0)
-                {
-                    if (dirty.Count == 0) sinceDirty.Restart();
-                    sinceChange.Restart();
-                    dirty = Box.Merge(dirty.Concat(changed), MergeWithin);
-                    Remove(_items.Where(i => changed.Any(i.Block.Box.Intersects)).ToList());
-                }
-            }
-            bool first = previous == null;
-            previous = frame;
-            if (dirty.Count > 0 && (first || sinceChange.Elapsed >= Settle || sinceDirty.Elapsed >= LongestWait))
-            {
-                var areas = dirty;
-                dirty = [];
-                foreach (var area in areas) await ReadAsync(frame, area, ready, ct);
-            }
             await Task.Delay(Poll, ct);
+            var frame = await Task.Run(() => Native.Capture(_area), ct);
+            var before = previous;
+            var changed = await Task.Run(() => frame.ChangedTiles(before), ct);
+            previous = frame;
+            var now = _clock.Elapsed;
+            if (changed.Count > 0)
+            {
+                dirty = Join(dirty, changed, now);
+                _justRemoved.RemoveAll(r => now - r.At > Recent);
+                var gone = _items.Where(i => !i.Steady && changed.Any(i.Block.Box.Intersects) && frame.Differs(before, Core(i.Block))).ToList();
+                _justRemoved.AddRange(gone.Select(i => (i.Block, now)));
+                Remove(gone);
+            }
+            var due = dirty.Where(p => (now - p.Last >= Settle || now - p.First >= LongestWait) && (now - p.Last >= Quiet || p.Tiles.Any(t => !IsResting(t, now)))).ToList();
+            dirty = dirty.Except(due).ToList();
+            foreach (var area in due)
+            {
+                var started = _clock.Elapsed;
+                var found = await ReadAsync(frame, area.Box, ready, ct);
+                Remember(area.Tiles, found, _clock.Elapsed - started);
+            }
         }
     }
 
-    async Task ReadAsync(Frame frame, Box area, Task ready, CancellationToken ct)
+    static List<Pending> Join(List<Pending> dirty, List<Box> changed, TimeSpan now) =>
+        Box.Merge(dirty.Select(p => p.Box).Concat(changed), MergeWithin).Select(box =>
+        {
+            var old = dirty.Where(p => p.Box.Intersects(box)).ToList();
+            var tiles = changed.Where(box.Intersects).ToList();
+            return new Pending(box, old.SelectMany(p => p.Tiles).Union(tiles).ToList(),
+                old.Select(p => p.First).Append(now).Min(), tiles.Count > 0 ? now : old.Max(p => p.Last));
+        }).ToList();
+
+    /// <summary>The block without its margins, which can reach into the lines around it.</summary>
+    static Box Core(TextBlock b)
+    {
+        int by = (int)Math.Min(b.LineHeight / 5, (Math.Min(b.Box.W, b.Box.H) - 1) / 2);
+        return new Box(b.Box.X + by, b.Box.Y + by, b.Box.W - 2 * by, b.Box.H - 2 * by);
+    }
+
+    static bool IsSame(TextBlock a, TextBlock b)
+    {
+        double near = a.LineHeight / 3;
+        return a.Text == b.Text && Math.Abs(a.Box.X - b.Box.X) <= near && Math.Abs(a.Box.Y - b.Box.Y) <= near
+            && Math.Abs(a.Box.Right - b.Box.Right) <= near && Math.Abs(a.Box.Bottom - b.Box.Bottom) <= near;
+    }
+
+    bool IsResting(Box tile, TimeSpan now) => _tiles.TryGetValue(tile, out var h) && now < h.RestUntil;
+
+    void Remember(List<Box> tiles, List<TextBlock> found, TimeSpan took)
+    {
+        var now = _clock.Elapsed;
+        var rest = took * RestFactor;
+        if (rest > LongestRest) rest = LongestRest;
+        foreach (var tile in tiles)
+        {
+            var before = _tiles.GetValueOrDefault(tile);
+            if (found.Any(b => b.Box.Intersects(tile)))
+                _tiles[tile] = new History(0, now, TimeSpan.Zero, now + UsefulFor);
+            else if (before == null || now >= before.UsefulUntil)
+            {
+                int dull = before != null && now - before.ReadAt < Forget ? before.DullReads + 1 : 1;
+                _tiles[tile] = new History(dull, now, dull >= DullReadsBeforeRest ? now + rest : TimeSpan.Zero, TimeSpan.Zero);
+            }
+        }
+    }
+
+    /// <returns>The text in the area that needs translating.</returns>
+    async Task<List<TextBlock>> ReadAsync(Frame frame, Box area, Task ready, CancellationToken ct)
     {
         area = area.Grow(24, frame.W, frame.H);
         for (bool grew = true; grew;)
@@ -116,18 +172,19 @@ public sealed class LiveSession
             .Where(b => _filter.NeedsTranslation(b.Text)).ToList(), ct);
 
         var replaced = _items.Where(i => i.Block.Box.Intersects(area)).ToList();
-        var kept = replaced.Where(i => blocks.Contains(i.Block)).ToList();
+        var kept = replaced.Where(i => blocks.Any(b => IsSame(b, i.Block))).ToList();
         Remove(replaced.Except(kept).ToList());
 
         var all = _items.Select(i => i.Block).Concat(blocks).ToList();
-        foreach (var block in blocks.Where(b => kept.All(k => k.Block != b)))
+        foreach (var block in blocks.Where(b => !kept.Any(k => IsSame(b, k.Block))))
         {
             var (back, fore) = Patches.ColoursOf(frame, block.Box);
-            var item = new Item(block, new Patch("", block.Box, Patches.RoomFor(block, all, frame.W, frame.H), block.LineHeight, block.Lines, back, fore));
+            var item = new Item(block, new Patch("", block.Box, Patches.RoomFor(block, all, frame.W, frame.H), block.LineHeight, block.Lines, back, fore)) { Steady = _justRemoved.Any(r => IsSame(r.Block, block)) };
             _items.Add(item);
             _ = TranslateAsync(item, ready);
         }
         UpdateStatus(ready);
+        return blocks;
     }
 
     async Task TranslateAsync(Item item, Task ready)

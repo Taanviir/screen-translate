@@ -35,7 +35,10 @@ With DeepL or Google, the text on your screen leaves your PC. Windows encrypts t
 - It can read the languages under "Translate from". It can translate into more, such as Hebrew, Bengali and Khmer, because the OCR has no model for those scripts.
 - Pick the source language if you know it. A full page of Russian takes about 2 seconds to read that way, and 3 to 5 seconds with automatic detection.
 - On an Intel Core Ultra 7 255H, the local model took 5 to 6 seconds to translate a screen with 20 pieces of text. They appear one by one. After that, a changed line takes about half a second. The model loads in 3 to 4 seconds, but the very first load took 45.
-- Reading uses several CPU cores while text on the screen keeps changing. Translating an area instead of the whole screen uses much less.
+- Reading runs on the CPU. The app remembers lines it has read, so scrolling costs little: a 1200x800 window with a scrolling log used about 0.3 of a core. New text costs more, so translating an area is still lighter than the whole screen.
+- An area that keeps changing without needing translation is read less often. Foreign text that appears there can take up to 4 seconds longer to show.
+- Subtitles over moving video work, but they appear about a second late and the old line stays up until the next reading.
+- Single menu words are the weakest part. German "Drucken" came out spelled phonetically in Arabic and Japanese.
 - Text already in your target language stays as it is.
 - Protected video and some exclusive fullscreen games capture as black, so there is nothing to read.
 - Screenshots and screen sharing don't show the translations, because the app hides its overlay from every capture, including its own.

@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -7,10 +9,10 @@ namespace ScreenTranslate;
 public sealed record TextLine(string Text, Box Box, float Confidence);
 
 /// <summary>PP-OCR detection and recognition. Pre- and post-processing follow RapidOCR's defaults.</summary>
-public sealed class Ocr
+public sealed partial class Ocr
 {
     const float PixelThreshold = 0.3f, BoxThreshold = 0.5f, UnclipRatio = 1.6f, TextThreshold = 0.6f, SureThreshold = 0.9f;
-    const int RecHeight = 48, BatchSize = 8, MinBatchWidth = 320, MaxLineWidth = 2400, ScriptSamples = 8;
+    const int RecHeight = 48, BatchSize = 8, MinBatchWidth = 320, MaxLineWidth = 2400, ScriptSamples = 8, MostRemembered = 4000;
 
     /// <summary>One thread pool for all models. With a pool each, the idle ones spin and starve the one that is working.</summary>
     static Ocr()
@@ -30,6 +32,8 @@ public sealed class Ocr
     readonly Lazy<InferenceSession> _detector = new(() => Open(Assets.Detector));
     readonly ConcurrentDictionary<string, Lazy<Recognizer>> _recognizers = new();
     readonly HashSet<string> _scriptsSeen = [];
+    readonly Dictionary<string, (string Text, float Confidence)> _remembered = [];
+    string? _rememberedPack;
     readonly Lock _reading = new();
     CancellationToken _cancel;
 
@@ -41,14 +45,33 @@ public sealed class Ocr
         _cancel = ct;
         ct.ThrowIfCancellationRequested();
         var boxes = Detect(frame);
-        var crops = boxes.Select(b => LineImage(frame.Crop(b))).ToArray();
-        var read = pack == null ? ReadAnyScript(crops) : Recognize(pack, crops);
-        return boxes.Zip(read, (box, r) => new TextLine(r.Text.Trim(), box, r.Confidence))
+        var read = ReadLines(boxes.Select(b => frame.Crop(b)).ToArray(), pack);
+        return boxes.Zip(read, (box, r) => new TextLine(LongVowel().Replace(r.Text.Trim(), "ー"), box, r.Confidence))
             .Where(l => l.Text.Length > 0 && l.Confidence >= TextThreshold).ToList();
     }
 
+    /// <summary>Reads only lines not seen before, so scrolled text costs nothing the second time.</summary>
+    (string Text, float Confidence)[] ReadLines(Frame[] lines, string? pack)
+    {
+        if (_rememberedPack != pack || _remembered.Count > MostRemembered) _remembered.Clear();
+        _rememberedPack = pack;
+        var keys = lines.Select(l => Convert.ToHexString(SHA256.HashData(l.TrimMargins().WithSize()))).ToArray();
+        var result = new (string Text, float Confidence)[lines.Length];
+        var unread = Enumerable.Range(0, lines.Length).Where(i => !_remembered.TryGetValue(keys[i], out result[i])).ToArray();
+        var crops = unread.Select(i => LineImage(lines[i])).ToArray();
+        var final = Enumerable.Repeat(true, crops.Length).ToArray();
+        var read = pack == null ? ReadAnyScript(crops, final) : Recognize(pack, crops);
+        for (int u = 0; u < unread.Length; u++)
+        {
+            result[unread[u]] = read[u];
+            if (final[u]) _remembered[keys[unread[u]]] = read[u];
+        }
+        return result;
+    }
+
     /// <summary>Tells each line's script from its first few characters, then reads the whole line once with the right model.</summary>
-    (string Text, float Confidence)[] ReadAnyScript(Frame[] crops)
+    /// <param name="final">Set to false for lines that a script not tried yet might still read better.</param>
+    (string Text, float Confidence)[] ReadAnyScript(Frame[] crops, bool[] final)
     {
         var starts = crops.Select(c => c.Crop(new Box(0, 0, Math.Min(c.W, c.H * MinBatchWidth / RecHeight), c.H))).ToArray();
         var read = Recognize(Languages.Main, starts);
@@ -68,8 +91,10 @@ public sealed class Ocr
             }
             found.ExceptWith(_scriptsSeen);
             Try(found);
+            if (found.Count > 0) _remembered.Clear();
             _scriptsSeen.UnionWith(found);
         }
+        foreach (int i in Unsure().Except(samples)) final[i] = false;
 
         foreach (var group in Enumerable.Range(0, crops.Length).Where(i => starts[i].W < crops[i].W).GroupBy(i => packs[i]))
         {
@@ -108,6 +133,10 @@ public sealed class Ocr
         int most = readings.Max(r => Letters(r.Text));
         return Enumerable.Range(0, readings.Length).Where(i => Letters(readings[i].Text) >= most * 0.7).MaxBy(i => readings[i].Confidence);
     }
+
+    /// <summary>The models often read the Japanese long vowel mark as a hyphen.</summary>
+    [GeneratedRegex(@"(?<=[\u30A1-\u30FA])[-－—]")]
+    private static partial Regex LongVowel();
 
     static int Letters(string text) => text.Count(char.IsLetterOrDigit);
     static bool IsGreekOrCyrillic(char c) => c is >= '\u0370' and <= '\u052F';
