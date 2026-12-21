@@ -40,10 +40,9 @@ public sealed class PatchView : FrameworkElement
         var text = Fit(p);
         double textWidth = Math.Min(text.Width, text.MaxTextWidth);
         var area = new Rect(p.Box.X, p.Box.Y, Math.Max(p.Box.W, textWidth + 4), Math.Max(p.Box.H, text.Height));
-        if (_rightToLeft && area.Right > p.Box.Right) area.X = p.Box.Right - area.Width;
         dc.DrawRoundedRectangle(new SolidColorBrush(p.Background), null, area, 3, 3);
         double x = _rightToLeft ? area.Right - 2 - text.MaxTextWidth : area.X + 2;
-        dc.DrawText(text, new Point(_rightToLeft ? x + text.MaxTextWidth : x, area.Y + (area.Height - text.Height) / 2));
+        dc.DrawText(text, new Point(x, area.Y + (area.Height - text.Height) / 2));
     }
 
     /// <summary>Starts at the size of the original text, then uses free space beside it, and only then shrinks.</summary>
