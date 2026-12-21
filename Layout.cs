@@ -10,12 +10,21 @@ public static class Layout
         var columns = new List<List<TextLine>>();
         foreach (var line in lines.OrderBy(l => l.Box.Y).ThenBy(l => l.Box.X))
         {
-            var column = columns.Where(c => Follows(c[^1].Box, line.Box)).MinBy(c => line.Box.Y - c[^1].Box.Bottom);
+            var column = columns.Where(c => Follows(c[^1].Box, line.Box) && !ChangesScript(c[^1].Text, line.Text)).MinBy(c => line.Box.Y - c[^1].Box.Bottom);
             if (column != null) column.Add(line);
             else columns.Add([line]);
         }
         return columns.SelectMany(SplitWhereNotWrapped).OrderBy(b => b.Box.Y).ToList();
     }
+
+    /// <summary>One line is mostly in a script the other does not use at all, so they are not one paragraph.</summary>
+    static bool ChangesScript(string a, string b)
+    {
+        int inA = a.Count(IsNotLatin), inB = b.Count(IsNotLatin);
+        return inA == 0 && inB * 2 > b.Count(char.IsLetter) || inB == 0 && inA * 2 > a.Count(char.IsLetter);
+    }
+
+    static bool IsNotLatin(char c) => c >= '\u0370' && char.IsLetter(c);
 
     static bool Follows(Box above, Box below)
     {
