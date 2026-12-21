@@ -54,6 +54,8 @@ public static class Assets
         var missing = Missing(engine).ToArray();
         long total = missing.Sum(a => a.Size), done = 0;
         using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        // ModelScope refuses requests that do not name their client.
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("ScreenTranslate/1.0");
         foreach (var asset in missing)
         {
             var target = Full(asset.Target);
