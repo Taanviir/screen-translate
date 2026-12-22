@@ -81,16 +81,42 @@ public sealed partial class Ocr
     /// <param name="final">Set to false for lines that a script not tried yet might still read better.</param>
     (string Text, float Confidence)[] ReadAnyScript(Frame[] crops, bool[] final)
     {
-        var starts = crops.Select(c => c.Crop(new Box(0, 0, Math.Min(c.W, c.H * MinBatchWidth / RecHeight), c.H))).ToArray();
-        var read = Recognize(Languages.Main, starts);
-        var packs = Enumerable.Repeat(Languages.Main, crops.Length).ToArray();
+        int StartWidth(Frame c) => Math.Min(c.W, c.H * MinBatchWidth / RecHeight);
+        var starts = crops.Select(c => c.Crop(new Box(0, 0, StartWidth(c), c.H))).ToArray();
+        var (read, packs) = ChooseScripts(starts, final);
+        ReadWhole(Enumerable.Range(0, crops.Length).Where(i => starts[i].W < crops[i].W));
+
+        // An Arabic line can have a number or a Latin name at its left end, and only its right end shows the script.
+        var hidden = Enumerable.Range(0, crops.Length).Where(i => packs[i] == Languages.Main && starts[i].W < crops[i].W
+            && IsUnsure(read[i], crops[i], packs[i]) && read[i].Text.Count(c => c >= '\u3040') < 3).ToArray();
+        var ends = Recognize(Languages.Arabic, hidden.Select(i => crops[i]).Select(c => c.Crop(new Box(c.W - StartWidth(c), 0, StartWidth(c), c.H))).ToArray());
+        var arabic = hidden.Where((_, h) => IsArabic(ends[h])).ToArray();
+        foreach (int i in arabic) packs[i] = Languages.Arabic;
+        ReadWhole(arabic);
+        return read;
+
+        void ReadWhole(IEnumerable<int> lines)
+        {
+            foreach (var group in lines.GroupBy(i => packs[i]))
+            {
+                var indices = group.ToArray();
+                var whole = Recognize(group.Key, indices.Select(i => crops[i]).ToArray());
+                for (int j = 0; j < indices.Length; j++) read[indices[j]] = whole[j];
+            }
+        }
+    }
+
+    ((string Text, float Confidence)[] Read, string[] Packs) ChooseScripts(Frame[] pieces, bool[] final)
+    {
+        var read = Recognize(Languages.Main, pieces);
+        var packs = Enumerable.Repeat(Languages.Main, pieces.Length).ToArray();
 
         Try(_scriptsSeen);
-        var samples = Unsure().OrderByDescending(i => crops[i].W).Take(ScriptSamples).ToArray();
+        var samples = Unsure().OrderByDescending(i => pieces[i].W).Take(ScriptSamples).ToArray();
         if (samples.Length > 0)
         {
-            var sampleStarts = samples.Select(i => starts[i]).ToArray();
-            var tried = Languages.ScriptPacks.Select(p => (Pack: p, Read: Recognize(p, sampleStarts))).ToArray();
+            var samplePieces = samples.Select(i => pieces[i]).ToArray();
+            var tried = Languages.ScriptPacks.Select(p => (Pack: p, Read: Recognize(p, samplePieces))).ToArray();
             var found = new HashSet<string>();
             for (int s = 0; s < samples.Length; s++)
             {
@@ -103,24 +129,21 @@ public sealed partial class Ocr
             _scriptsSeen.UnionWith(found);
         }
         foreach (int i in Unsure().Except(samples)) final[i] = false;
+        return (read, packs);
 
-        foreach (var group in Enumerable.Range(0, crops.Length).Where(i => starts[i].W < crops[i].W).GroupBy(i => packs[i]))
-        {
-            var indices = group.ToArray();
-            var full = Recognize(group.Key, indices.Select(i => crops[i]).ToArray());
-            for (int j = 0; j < indices.Length; j++) read[indices[j]] = full[j];
-        }
-        return read;
-
-        int[] Unsure() => Enumerable.Range(0, crops.Length).Where(i => IsUnsure(read[i], starts[i], packs[i])).ToArray();
+        int[] Unsure() => Enumerable.Range(0, pieces.Length).Where(i => IsUnsure(read[i], pieces[i], packs[i])).ToArray();
 
         void Try(IEnumerable<string> candidates)
         {
-            var unsure = Unsure();
-            var unsureStarts = unsure.Select(i => starts[i]).ToArray();
+            var doubtful = Unsure();
             foreach (var pack in candidates)
             {
-                var other = Recognize(pack, unsureStarts);
+                // Arabic lines full of Latin names can satisfy the main model.
+                var unsure = Languages.IsRightToLeftPack(pack)
+                    ? doubtful.Union(Enumerable.Range(0, pieces.Length).Where(i => packs[i] == Languages.Main && read[i].Text.Any(char.IsAsciiLetter))).ToArray()
+                    : doubtful;
+                var unsurePieces = unsure.Select(i => pieces[i]).ToArray();
+                var other = Recognize(pack, unsurePieces);
                 for (int u = 0; u < unsure.Length; u++)
                     if (MostCredible([read[unsure[u]], other[u]]) == 1) (read[unsure[u]], packs[unsure[u]]) = (other[u], pack);
             }
@@ -139,8 +162,16 @@ public sealed partial class Ocr
     static int MostCredible((string Text, float Confidence)[] readings)
     {
         int most = readings.Max(r => Letters(r.Text));
-        return Enumerable.Range(0, readings.Length).Where(i => Letters(readings[i].Text) >= most * 0.7).MaxBy(i => readings[i].Confidence);
+        return Enumerable.Range(0, readings.Length).Where(i => Letters(readings[i].Text) >= most * 0.7).MaxBy(i => readings[i].Confidence
+            - (MixesAlphabets(readings[i].Text) ? 0.2f : 0) + (IsArabic(readings[i]) ? 0.25f : 0));
     }
+
+    /// <summary>Other models turn Arabic into confident Latin nonsense. The Arabic one also reads Latin, so Arabic letters from it mean something.</summary>
+    static bool IsArabic((string Text, float Confidence) read) => read.Confidence >= 0.75f && read.Text.Count(c => Bidi.HasRightToLeft(c.ToString())) >= 2;
+
+    /// <summary>No real word has Latin letters next to Thai or Arabic ones. A model reading a script it does not know writes many.</summary>
+    static bool MixesAlphabets(string text) =>
+        text.Split(' ').Any(w => w.Any(char.IsAsciiLetter) && w.Any(c => c is >= '\u0370' and < '\u1100' && char.IsLetter(c)));
 
     /// <summary>The models often read the Japanese long vowel mark as a hyphen.</summary>
     [GeneratedRegex(@"(?<=[\u30A1-\u30FA])[-－—]")]
@@ -149,8 +180,89 @@ public sealed partial class Ocr
     static int Letters(string text) => text.Count(char.IsLetterOrDigit);
     static bool IsGreekOrCyrillic(char c) => c is >= '\u0370' and <= '\u052F';
 
-    (string Text, float Confidence)[] Recognize(string pack, Frame[] crops) =>
-        _recognizers.GetOrAdd(pack, p => new(() => new Recognizer(p))).Value.Read(crops, _cancel);
+    (string Text, float Confidence)[] Recognize(string pack, Frame[] crops)
+    {
+        var recognizer = _recognizers.GetOrAdd(pack, p => new(() => new Recognizer(p))).Value;
+        return Languages.IsRightToLeftPack(pack) ? RecognizeWords(recognizer, crops) : recognizer.Read(crops, _cancel);
+    }
+
+    (string Text, float Confidence)[] RecognizeWords(Recognizer recognizer, Frame[] lines)
+    {
+        var words = lines.Select(Words.Split).ToArray();
+        var images = words.SelectMany(w => w.Select(word => word.Image)).ToArray();
+        var read = recognizer.Read(images, _cancel);
+        RecheckNumbers(recognizer, images, read);
+        ReadBesideWord(recognizer, words, read);
+        int next = 0;
+        return words.Select(line =>
+        {
+            var texts = new List<string>();
+            for (int i = 0; i < line.Length; i++)
+            {
+                var text = read[next + i].Text;
+                if (text.Length == 0) continue;
+                if (line[i].IsClose && texts.Count > 0 && texts[^1].All(IsArabicDigit) && text.All(IsArabicDigit)) texts[^1] += text;
+                else texts.Add(text);
+            }
+            var found = read.Skip(next).Take(line.Length).Where(r => r.Text.Length > 0).ToArray();
+            next += line.Length;
+            return found.Length == 0 ? ("", 0f) : (Bidi.JoinWords(texts), found.Sum(r => r.Confidence * r.Text.Length) / found.Sum(r => r.Text.Length));
+        }).ToArray();
+    }
+
+    /// <summary>
+    /// The model often drops one of the digits ٠ to ٩, and which one depends on the width it sees.
+    /// So numbers are read at a few widths, and the reading with as many characters as the image has shapes wins.
+    /// </summary>
+    void RecheckNumbers(Recognizer recognizer, Frame[] images, (string Text, float Confidence)[] read)
+    {
+        var numbers = Enumerable.Range(0, images.Length).Where(i => !Bidi.HasRightToLeft(read[i].Text.TrimStart('و'))
+            && (read[i].Text.Any(IsArabicDigit) || read[i].Confidence < SureThreshold)).ToArray();
+        if (numbers.Length == 0) return;
+        var crops = numbers.Select(i => images[i]).ToArray();
+        var readings = NumberWidths.Select(w => recognizer.Read(crops, _cancel, w)).Prepend(numbers.Select(i => read[i]).ToArray()).ToArray();
+        for (int n = 0; n < numbers.Length; n++)
+        {
+            var shapes = Words.Shapes(crops[n]);
+            var best = readings.Select(r => r[n]).Where(r => r.Text.Any(IsArabicDigit))
+                .OrderBy(r => Math.Abs(r.Text.Count(c => c != ' ') - shapes.Count)).ThenByDescending(r => r.Confidence).FirstOrDefault();
+            if (best.Text != null) read[numbers[n]] = (StartsWithAnd(best.Text, shapes) ? "و" + best.Text[..^1] : best.Text, best.Confidence);
+        }
+    }
+
+    /// <summary>The word for "and" is one letter, written against the number. It looks like ٩ but hangs below the line.</summary>
+    static bool StartsWithAnd(string number, List<Box> shapes)
+    {
+        if (number[0] == 'و' || number[^1] is not ('٩' or '۹') || shapes.Count != number.Length || number[..^1].All(c => c is '٠' or '۰')) return false;
+        var last = shapes.MaxBy(s => s.X);
+        var others = shapes.Where(s => s != last).ToList();
+        return last.Bottom - others.Max(s => s.Bottom) > others.Max(s => s.H) * 0.2;
+    }
+
+    /// <summary>Alone, ٢٧ can look like ΓV. Beside the word before it, the model sees that it is Arabic.</summary>
+    void ReadBesideWord(Recognizer recognizer, Words.Word[][] lines, (string Text, float Confidence)[] read)
+    {
+        int first = 0;
+        foreach (var line in lines)
+        {
+            for (int i = 0; i + 1 < line.Length; i++)
+            {
+                var text = read[first + i].Text;
+                if (!CouldBeNumber(text) || !Bidi.HasRightToLeft(read[first + i + 1].Text)) continue;
+                var both = recognizer.Read([line[i].Image.Beside(line[i + 1].Image)], _cancel)[0];
+                var number = new string(both.Text.Where(IsArabicDigit).ToArray());
+                if (number.Length > 0 && number.Length >= text.Length) read[first + i] = (number, both.Confidence);
+            }
+            first += line.Length;
+        }
+    }
+
+    static bool CouldBeNumber(string text) => text.Any(c => !IsArabicDigit(c)) && !Bidi.HasRightToLeft(text)
+        && (text.All(c => "IVl|[]".Contains(c) || IsArabicDigit(c)) || text.Any(c => c > '\u007F' && char.IsLetter(c)));
+
+    static readonly double[] NumberWidths = [1.15, 1.3, 1.6];
+
+    static bool IsArabicDigit(char c) => c is >= '\u0660' and <= '\u0669' or >= '\u06F0' and <= '\u06F9';
 
     List<Box> Detect(Frame frame)
     {
@@ -226,17 +338,17 @@ public sealed partial class Ocr
             _rightToLeft = Languages.IsRightToLeftPack(pack);
         }
 
-        public (string Text, float Confidence)[] Read(Frame[] crops, CancellationToken ct)
+        public (string Text, float Confidence)[] Read(Frame[] crops, CancellationToken ct, double stretch = 1)
         {
             var result = new (string, float)[crops.Length];
-            var byWidth = Enumerable.Range(0, crops.Length).OrderBy(i => ScaledWidth(crops[i])).ToArray();
+            var byWidth = Enumerable.Range(0, crops.Length).OrderBy(i => ScaledWidth(crops[i], stretch)).ToArray();
             foreach (var batch in byWidth.Chunk(BatchSize))
             {
                 ct.ThrowIfCancellationRequested();
-                int width = Math.Max(MinBatchWidth, ScaledWidth(crops[batch[^1]]));
+                int width = Math.Max(MinBatchWidth, ScaledWidth(crops[batch[^1]], stretch));
                 var input = new DenseTensor<float>([batch.Length, 3, RecHeight, width]);
                 for (int b = 0; b < batch.Length; b++)
-                    Resample(crops[batch[b]], input.Buffer.Span[(b * 3 * RecHeight * width)..], width);
+                    Resample(crops[batch[b]], input.Buffer.Span[(b * 3 * RecHeight * width)..], width, stretch);
                 using var output = Run(_session, input);
                 var scores = (DenseTensor<float>)output[0].AsTensor<float>();
                 for (int b = 0; b < batch.Length; b++) result[batch[b]] = Decode(scores, b);
@@ -244,11 +356,11 @@ public sealed partial class Ocr
             return result;
         }
 
-        static int ScaledWidth(Frame f) => Math.Clamp((int)Math.Ceiling(f.W * (double)RecHeight / f.H), 1, MaxLineWidth);
+        static int ScaledWidth(Frame f, double stretch) => Math.Clamp((int)Math.Ceiling(f.W * stretch * RecHeight / f.H), 1, MaxLineWidth);
 
-        static void Resample(Frame f, Span<float> planes, int width)
+        static void Resample(Frame f, Span<float> planes, int width, double stretch)
         {
-            int scaled = ScaledWidth(f), area = width * RecHeight;
+            int scaled = ScaledWidth(f, stretch), area = width * RecHeight;
             float sx = f.W / (float)scaled, sy = f.H / (float)RecHeight;
             for (int y = 0; y < RecHeight; y++)
             {

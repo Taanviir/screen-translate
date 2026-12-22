@@ -52,6 +52,29 @@ public sealed record Frame(byte[] Pixels, int W, int H)
         return new Frame(result, b.W, b.H);
     }
 
+    /// <summary>Puts an image of the same height to the right of this one.</summary>
+    public Frame Beside(Frame right)
+    {
+        var result = new byte[(W + right.W) * H * 4];
+        for (int y = 0; y < H; y++)
+        {
+            var row = result.AsSpan(y * (W + right.W) * 4);
+            Pixels.AsSpan(y * W * 4, W * 4).CopyTo(row);
+            right.Pixels.AsSpan(y * right.W * 4, right.W * 4).CopyTo(row[(W * 4)..]);
+        }
+        return new Frame(result, W + right.W, H);
+    }
+
+    /// <summary>Repeats the first and last column outwards.</summary>
+    public Frame Widen(int left, int right)
+    {
+        var result = new Frame(new byte[(W + left + right) * H * 4], W + left + right, H);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < result.W; x++)
+                Pixels.AsSpan((y * W + Math.Clamp(x - left, 0, W - 1)) * 4, 4).CopyTo(result.Pixels.AsSpan((y * result.W + x) * 4));
+        return result;
+    }
+
     /// <summary>Cuts plain margins, so the same text gives the same image wherever it was found.</summary>
     public Frame TrimMargins()
     {

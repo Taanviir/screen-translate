@@ -22,9 +22,9 @@ public sealed record Language(string Name, string Code, string? Pack)
 
 public static class Languages
 {
-    public const string Main = "PP-OCRv6_rec_small";
+    public const string Main = "PP-OCRv6_rec_small", Arabic = "arabic_PP-OCRv5_rec_mobile";
     const string Korean = "korean_PP-OCRv5_rec_mobile", EastSlavic = "eslav_PP-OCRv5_rec_mobile",
-        Cyrillic = "cyrillic_PP-OCRv5_rec_mobile", Arabic = "arabic_PP-OCRv5_rec_mobile",
+        Cyrillic = "cyrillic_PP-OCRv5_rec_mobile",
         Devanagari = "devanagari_PP-OCRv5_rec_mobile", Thai = "th_PP-OCRv5_rec_mobile",
         Greek = "el_PP-OCRv5_rec_mobile", Tamil = "ta_PP-OCRv5_rec_mobile", Telugu = "te_PP-OCRv5_rec_mobile";
 
