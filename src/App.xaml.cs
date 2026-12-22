@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -16,7 +17,6 @@ public partial class App : Application
     readonly Forms.NotifyIcon _tray = new() { Text = "Screen Translate" };
     readonly DispatcherTimer _idle = new() { Interval = UnloadAfter };
     System.Drawing.Icon? _idleIcon, _activeIcon, _pausedIcon;
-    readonly Forms.ToolStripMenuItem _screenItem = new(), _areaItem = new(), _lastAreaItem = new("Translate the same area again"), _pauseItem = new();
     ITranslator? _translator;
     LiveSession? _session;
     SettingsWindow? _window;
@@ -48,19 +48,7 @@ public partial class App : Application
             _idleIcon = new System.Drawing.Icon(icon, Forms.SystemInformation.SmallIconSize);
         _activeIcon = Native.WithDot(_idleIcon, System.Drawing.Color.FromArgb(0x16, 0xA3, 0x4A));
         _pausedIcon = Native.WithDot(_idleIcon, System.Drawing.Color.FromArgb(0xF5, 0x9E, 0x0B));
-        _tray.ContextMenuStrip = new Forms.ContextMenuStrip();
-        _screenItem.Click += (_, _) => ToggleScreen();
-        _areaItem.Click += (_, _) => ToggleRegion();
-        _lastAreaItem.Click += (_, _) => ToggleLastArea();
-        _pauseItem.Click += (_, _) => TogglePause();
-        _tray.ContextMenuStrip.Items.AddRange([_screenItem, _areaItem, _lastAreaItem, _pauseItem]);
-        _tray.ContextMenuStrip.Items.Add(new Forms.ToolStripSeparator());
-        var from = (Forms.ToolStripMenuItem)_tray.ContextMenuStrip.Items.Add("Translate from");
-        var to = (Forms.ToolStripMenuItem)_tray.ContextMenuStrip.Items.Add("Translate to");
-        _tray.ContextMenuStrip.Opening += (_, _) => FillLanguages(from, to);
-        _tray.ContextMenuStrip.Items.Add(new Forms.ToolStripSeparator());
-        _tray.ContextMenuStrip.Items.Add("Settings…", null, (_, _) => OpenSettings());
-        _tray.ContextMenuStrip.Items.Add("Exit", null, (_, _) => Shutdown());
+        _tray.MouseUp += (_, click) => { if (click.Button == Forms.MouseButtons.Right) TrayMenu.Show(BuildMenu(), _messages!.Handle); };
         _tray.DoubleClick += (_, _) => OpenSettings();
         ShowState();
         _tray.Visible = true;
@@ -116,12 +104,6 @@ public partial class App : Application
         bool on = _session != null, paused = _session is { IsPaused: true };
         _tray.Icon = paused ? _pausedIcon : on ? _activeIcon : _idleIcon;
         _tray.Text = paused ? "Screen Translate: paused" : on ? "Screen Translate: translating" : "Screen Translate";
-        _screenItem.Text = on ? "Stop translating" : "Translate screen";
-        _areaItem.Text = "Translate area…";
-        _areaItem.Visible = !on;
-        _lastAreaItem.Visible = !on && _settings.LastArea is { } area && Native.IsOnScreen(area);
-        _pauseItem.Text = paused ? "Resume" : "Pause";
-        _pauseItem.Visible = on;
     }
 
     void TogglePause()
@@ -139,23 +121,30 @@ public partial class App : Application
         else ToggleRegion();
     }
 
-    void FillLanguages(Forms.ToolStripMenuItem from, Forms.ToolStripMenuItem to)
+    ContextMenu BuildMenu()
     {
-        Fill(from, Languages.Readable, _settings.Source, l => SwitchLanguages(l?.Code, _settings.To));
-        from.DropDownItems.Insert(0, Entry(null, _settings.Source, l => SwitchLanguages(null, _settings.To)));
-        Fill(to, Languages.All, _settings.Target, l => SwitchLanguages(_settings.From, l!.Code));
-
-        void Fill(Forms.ToolStripMenuItem menu, Language[] all, Language? current, Action<Language?> pick)
+        var menu = new ContextMenu();
+        if (_session == null)
         {
-            menu.DropDownItems.Clear();
-            var recent = _settings.RecentLanguages.Select(Languages.Find).Where(all.Contains).ToList();
-            foreach (var language in recent) menu.DropDownItems.Add(Entry(language, current, pick));
-            if (recent.Count > 0) menu.DropDownItems.Add(new Forms.ToolStripSeparator());
-            foreach (var language in all.Except(recent)) menu.DropDownItems.Add(Entry(language, current, pick));
+            menu.Items.Add(TrayMenu.Item("Translate screen", ToggleScreen, _settings.ScreenHotkey));
+            menu.Items.Add(TrayMenu.Item("Translate area…", ToggleRegion, _settings.RegionHotkey));
+            if (_settings.LastArea is { } area && Native.IsOnScreen(area))
+                menu.Items.Add(TrayMenu.Item("Translate the same area again", ToggleLastArea, _settings.LastAreaHotkey));
         }
-
-        static Forms.ToolStripMenuItem Entry(Language? language, Language? current, Action<Language?> pick) =>
-            new(language?.Name ?? SettingsWindow.AnyLanguage, null, (_, _) => pick(language)) { Checked = language == current };
+        else
+        {
+            menu.Items.Add(TrayMenu.Item("Stop translating", () => StopSession(), _settings.ScreenHotkey));
+            menu.Items.Add(TrayMenu.Item(_session.IsPaused ? "Resume" : "Pause", TogglePause, _settings.PauseHotkey));
+        }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(TrayMenu.LanguageList("Translate from", _settings.Source, Languages.Readable, _settings.RecentLanguages, true,
+            l => SwitchLanguages(l?.Code, _settings.To), OpenSettings));
+        menu.Items.Add(TrayMenu.LanguageList("Translate to", _settings.Target, Languages.All, _settings.RecentLanguages, false,
+            l => SwitchLanguages(_settings.From, l!.Code), OpenSettings));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(TrayMenu.Item("Settings…", OpenSettings));
+        menu.Items.Add(TrayMenu.Item("Exit", Shutdown));
+        return menu;
     }
 
     void SwitchLanguages(string? from, string to)

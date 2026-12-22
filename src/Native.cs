@@ -25,6 +25,7 @@ static partial class Native
     [LibraryImport("user32.dll")] private static partial int UnregisterHotKey(nint hwnd, int id);
     [LibraryImport("user32.dll")] private static partial nint MonitorFromRect(in Rect rect, uint flags);
     [LibraryImport("user32.dll")] private static partial int DestroyIcon(nint icon);
+    [LibraryImport("user32.dll")] private static partial int SetForegroundWindow(nint hwnd);
     [LibraryImport("user32.dll")] private static partial short GetAsyncKeyState(int key);
     [LibraryImport("gdi32.dll")] private static partial nint CreateCompatibleDC(nint dc);
     [LibraryImport("gdi32.dll")] private static partial int DeleteDC(nint dc);
@@ -35,6 +36,8 @@ static partial class Native
     [LibraryImport("kernel32.dll", EntryPoint = "CreateJobObjectW")] private static partial nint CreateJobObject(nint attributes, nint name);
     [LibraryImport("kernel32.dll")] private static unsafe partial int SetInformationJobObject(nint job, int infoClass, void* info, int length);
     [LibraryImport("kernel32.dll")] private static partial int AssignProcessToJobObject(nint job, nint process);
+
+    public static void Focus(nint hwnd) => SetForegroundWindow(hwnd);
 
     public static (int X, int Y) Cursor()
     {

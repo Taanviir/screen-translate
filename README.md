@@ -36,7 +36,7 @@ While it is translating:
 - `Ctrl+Alt+P` pauses. The translations stay where they are, and the app stops reading the screen until you press it again.
 - The tray icon has a green dot, or an orange one while paused.
 
-You can click through the translations as if they weren't there. Right-click the tray icon to switch languages, which also works while translating. Double-click it to change the translator or the shortcuts.
+You can click through the translations as if they weren't there. Right-click the tray icon to switch languages, which also works while translating. It lists the ones you used last and a few common ones; "More languages…" opens the settings. Double-click it to change the translator or the shortcuts.
 
 <img src="images/settings.png" alt="The settings window" width="420">
 
