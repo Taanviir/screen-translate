@@ -59,8 +59,8 @@ Copy the whole `dist` folder to a Windows drive and run `ScreenTranslate.exe`.
 | | Runs | Cost |
 |---|---|---|
 | Hy-MT3 1.8B, the default | On your PC, offline | Free |
-| DeepL | In the cloud, needs an API key | Free up to 500,000 characters a month |
-| Google Cloud Translation | In the cloud, needs an API key | About 500,000 characters a month free |
+| DeepL | In the cloud, needs an API key | First 1,000,000 characters free, once |
+| Google Cloud Translation | In the cloud, needs an API key and a payment card | First 500,000 characters a month free |
 
 With DeepL or Google, the text on your screen leaves your PC. Windows encrypts the saved keys for your user account.
 
