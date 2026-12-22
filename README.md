@@ -2,6 +2,26 @@
 
 A Windows tray app that translates the text on your screen and draws the translation over the original. It keeps up as the screen changes.
 
+| Before | After |
+|---|---|
+| ![A Japanese page for a small inn](images/before.png) | ![The same page with English drawn over the Japanese](images/after.png) |
+
+It follows subtitles too:
+
+![An English subtitle drawn over a Japanese one](images/subtitles.png)
+
+These are sample pictures run through the app with the local model.
+
+## Download
+
+1. Download the zip from the [latest release](https://github.com/Taanviir/screen-translate/releases/latest) and unpack it.
+2. Run `ScreenTranslate.exe`. Windows may warn you because the app isn't signed. Choose "More info", then "Run anyway".
+3. The first start downloads about 1.5 GB of models to `%LOCALAPPDATA%\ScreenTranslate`.
+
+It needs 64-bit Windows 10 version 2004 or later. You don't need to install .NET.
+
+## Use
+
 - `Ctrl+Alt+T` translates the monitor your mouse is on.
 - `Ctrl+Alt+R` lets you drag out an area to translate. Esc cancels.
 - Press either one again to stop.
@@ -13,17 +33,17 @@ While it is translating:
 
 You can click through the translations as if they weren't there. Right-click the tray icon to switch languages, which also works while translating. Double-click it to change the translator or the shortcuts.
 
-It needs Windows 10 version 2004 or later.
+<img src="images/settings.png" alt="The settings window" width="420">
 
-## Build and run
+## Build
 
 This works from WSL or Windows with the .NET 10 SDK:
 
 ```bash
-dotnet publish -c Release -o dist
+dotnet publish src -c Release -o dist
 ```
 
-Copy the whole `dist` folder to a Windows drive and run `ScreenTranslate.exe`. You don't need to install .NET or the Visual C++ runtime. The first start downloads about 1.5 GB of models to `%LOCALAPPDATA%\ScreenTranslate`.
+Copy the whole `dist` folder to a Windows drive and run `ScreenTranslate.exe`.
 
 ## Translators
 
@@ -70,5 +90,5 @@ Errors go to `%LOCALAPPDATA%\ScreenTranslate\errors.log`. The log never contains
 
 The code is [MIT](LICENSE). The other parts keep their own licenses:
 
-- The DLLs in `vcruntime` are Microsoft's Visual C++ runtime, under Microsoft's terms. They ship with the app so nobody has to install it.
+- The DLLs in `src/vcruntime` are Microsoft's Visual C++ runtime, under Microsoft's terms. They ship with the app so nobody has to install it.
 - The app downloads [Hy-MT3](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF), the PP-OCR models from [RapidOCR](https://github.com/RapidAI/RapidOCR) and [llama.cpp](https://github.com/ggml-org/llama.cpp) on first start. They aren't in this repo.
