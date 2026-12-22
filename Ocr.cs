@@ -29,6 +29,14 @@ public sealed partial class Ocr
         return new InferenceSession(Assets.OcrModel(model), options);
     }
 
+    /// <summary>Gives working memory back after every run. Kept, it grows to over 1 GB, because every line width needs its own sizes.</summary>
+    static IDisposableReadOnlyCollection<DisposableNamedOnnxValue> Run(InferenceSession session, DenseTensor<float> input)
+    {
+        using var options = new RunOptions();
+        options.AddRunConfigEntry("memory.enable_memory_arena_shrinkage", "cpu:0");
+        return session.Run([NamedOnnxValue.CreateFromTensor(session.InputNames[0], input)], session.OutputNames, options);
+    }
+
     readonly Lazy<InferenceSession> _detector = new(() => Open(Assets.Detector));
     readonly ConcurrentDictionary<string, Lazy<Recognizer>> _recognizers = new();
     readonly HashSet<string> _scriptsSeen = [];
@@ -150,7 +158,7 @@ public sealed partial class Ocr
         var input = new DenseTensor<float>([1, 3, h, w]);
         Fill(input.Buffer.Span, frame, w, h, 0);
         var session = _detector.Value;
-        using var output = session.Run([NamedOnnxValue.CreateFromTensor(session.InputNames[0], input)]);
+        using var output = Run(session, input);
         var map = ((DenseTensor<float>)output[0].AsTensor<float>()).Buffer.Span;
 
         var boxes = new List<Box>();
@@ -229,7 +237,7 @@ public sealed partial class Ocr
                 var input = new DenseTensor<float>([batch.Length, 3, RecHeight, width]);
                 for (int b = 0; b < batch.Length; b++)
                     Resample(crops[batch[b]], input.Buffer.Span[(b * 3 * RecHeight * width)..], width);
-                using var output = _session.Run([NamedOnnxValue.CreateFromTensor(_session.InputNames[0], input)]);
+                using var output = Run(_session, input);
                 var scores = (DenseTensor<float>)output[0].AsTensor<float>();
                 for (int b = 0; b < batch.Length; b++) result[batch[b]] = Decode(scores, b);
             }
