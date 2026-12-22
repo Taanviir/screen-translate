@@ -2,41 +2,62 @@ using System.Windows.Media;
 
 namespace ScreenTranslate;
 
+/// <summary>The part of a patch that stays in place when the translation is wider or narrower than the original.</summary>
+public enum Anchor { Left, Centre, Right }
+
 public static class Patches
 {
     /// <summary>
-    /// Free space around the text that no other text claims. On a plain background it ends at the edge of the card or button
-    /// the text is in. A label in the middle of a button gets the space on both sides.
+    /// Free space around the text that no other text claims. It lies in reading direction, so left of right-to-left text.
+    /// On a plain background it ends at the edge of the card or button the text is in.
+    /// A label in the middle of a button gets the space on both sides.
     /// </summary>
-    public static (Box Room, bool Centred) RoomFor(Frame frame, TextBlock block, IEnumerable<TextBlock> all, Color background)
+    public static (Box Room, Anchor Anchor) RoomFor(Frame frame, TextBlock block, IEnumerable<TextBlock> all, Color background)
     {
         var box = block.Box;
+        var side = block.IsRightToLeft ? Anchor.Right : Anchor.Left;
         bool plain = IsPlain(frame, box, background);
-        int right = Math.Min(frame.W, box.X + box.W * 5 / 2 + block.LineHeight * 4);
+        int ahead = box.W * 3 / 2 + block.LineHeight * 4, behind = box.W + block.LineHeight * 4;
+        int left = side == Anchor.Right ? Math.Max(0, box.X - ahead) : box.X;
+        int right = side == Anchor.Left ? Math.Min(frame.W, box.Right + ahead) : box.Right;
         int bottom = Math.Min(frame.H, box.Bottom + (block.Lines > 1 || plain ? block.LineHeight : 0));
         foreach (var other in all.Select(b => b.Box).Where(b => b != box))
         {
-            if (other.X >= box.Right && other.Y < box.Bottom && box.Y < other.Bottom) right = Math.Min(right, other.X - 6);
-            if (other.Y >= box.Bottom && other.X < right && box.X < other.Right) bottom = Math.Min(bottom, other.Y);
+            if (other.Y < box.Bottom && box.Y < other.Bottom)
+            {
+                if (other.X >= box.Right) right = Math.Min(right, other.X - 6);
+                if (other.Right <= box.X) left = Math.Max(left, other.Right + 6);
+            }
+            if (other.Y >= box.Bottom && other.X < right && left < other.Right) bottom = Math.Min(bottom, other.Y);
         }
-        if (!plain) return (Between(box.X, right, bottom), false);
+        if (!plain) return (Between(left, right, bottom), side);
 
-        int edge = box.Right, left = box.X;
-        while (edge < right && IsPlainColumn(edge)) edge++;
-        while (left > 0 && box.X - left < box.W + block.LineHeight * 4 && IsPlainColumn(left - 1)) left--;
-        int spaceRight = edge - box.Right, spaceLeft = box.X - left;
-        bool button = block.Lines == 1 && edge < right && spaceLeft < box.W + block.LineHeight * 4
+        int leftmost = side == Anchor.Right ? left : Math.Max(0, box.X - behind);
+        int rightmost = side == Anchor.Left ? right : Math.Min(frame.W, box.Right + behind);
+        int from = box.X, to = box.Right;
+        while (from > leftmost && IsPlainColumn(from - 1)) from--;
+        while (to < rightmost && IsPlainColumn(to)) to++;
+        int spaceLeft = box.X - from, spaceRight = to - box.Right;
+        bool button = block.Lines == 1 && from > leftmost && to < rightmost
             && spaceLeft > block.LineHeight / 3 && Math.Abs(spaceLeft - spaceRight) <= block.LineHeight / 3;
-        if (edge < right) edge -= EdgeMargin;
-        int x = button ? left + EdgeMargin : box.X;
+        if (button || side == Anchor.Right) left = from > leftmost ? from + EdgeMargin : from;
+        if (button || side == Anchor.Left) right = to < rightmost ? to - EdgeMargin : to;
         int floor = box.Bottom;
         while (floor < bottom && IsPlainRow(floor)) floor++;
         if (floor < bottom) floor -= EdgeMargin;
-        return (Between(x, edge, floor), button);
+        return (Between(left, right, floor), button ? Anchor.Centre : side);
 
-        Box Between(int x, int toRight, int toBottom) => new(x, box.Y, Math.Max(box.Right, toRight) - x, Math.Max(box.H, toBottom - box.Y));
+        Box Between(int fromX, int toX, int toY)
+        {
+            int x = Math.Min(box.X, fromX);
+            return new Box(x, box.Y, Math.Max(box.Right, toX) - x, Math.Max(box.H, toY - box.Y));
+        }
         bool IsPlainColumn(int x) => Enumerable.Range(box.Y, box.H).All(y => IsNear(frame, x, y, background));
-        bool IsPlainRow(int y) => Enumerable.Range(box.X, Math.Max(box.W, edge - box.X)).All(x => IsNear(frame, x, y, background));
+        bool IsPlainRow(int y)
+        {
+            int start = Math.Min(box.X, left);
+            return Enumerable.Range(start, Math.Max(box.Right, right) - start).All(x => IsNear(frame, x, y, background));
+        }
     }
 
     const int EdgeMargin = 4;

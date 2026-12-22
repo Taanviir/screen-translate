@@ -1,7 +1,10 @@
 namespace ScreenTranslate;
 
 /// <summary>Text to translate as one unit: a label, or a paragraph that wrapped over several lines.</summary>
-public sealed record TextBlock(string Text, Box Box, int LineHeight, int Lines);
+public sealed record TextBlock(string Text, Box Box, int LineHeight, int Lines)
+{
+    public bool IsRightToLeft => Text.Count(c => Bidi.HasRightToLeft(c.ToString())) * 2 > Text.Count(char.IsLetter);
+}
 
 public static class Layout
 {
@@ -76,7 +79,7 @@ public static class Layout
         int gap = below.Y - above.Bottom;
         bool aligned = Math.Abs(above.X - below.X) < height || Math.Abs(above.Right - below.Right) < height
             || Math.Abs(above.X + above.Right - below.X - below.Right) < height * 2;
-        return sameSize && gap > -height * 0.6 && gap < height * 0.7 && aligned && below.W > below.H && above.W > above.H;
+        return sameSize && gap > -height * 0.6 && gap < height * 0.5 && aligned && below.W > below.H && above.W > above.H;
     }
 
     /// <summary>
