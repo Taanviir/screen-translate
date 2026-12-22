@@ -4,17 +4,58 @@ namespace ScreenTranslate;
 
 public static class Patches
 {
-    /// <summary>Free space to the right and below that no other text claims.</summary>
-    public static Box RoomFor(TextBlock block, IEnumerable<TextBlock> all, int width, int height)
+    /// <summary>
+    /// Free space around the text that no other text claims. On a plain background it ends at the edge of the card or button
+    /// the text is in. A label in the middle of a button gets the space on both sides.
+    /// </summary>
+    public static (Box Room, bool Centred) RoomFor(Frame frame, TextBlock block, IEnumerable<TextBlock> all, Color background)
     {
         var box = block.Box;
-        int right = Math.Min(width, box.X + box.W * 5 / 2 + block.LineHeight * 4), bottom = Math.Min(height, box.Bottom + (block.Lines > 1 ? block.LineHeight : 0));
+        bool plain = IsPlain(frame, box, background);
+        int right = Math.Min(frame.W, box.X + box.W * 5 / 2 + block.LineHeight * 4);
+        int bottom = Math.Min(frame.H, box.Bottom + (block.Lines > 1 || plain ? block.LineHeight : 0));
         foreach (var other in all.Select(b => b.Box).Where(b => b != box))
         {
             if (other.X >= box.Right && other.Y < box.Bottom && box.Y < other.Bottom) right = Math.Min(right, other.X - 6);
             if (other.Y >= box.Bottom && other.X < right && box.X < other.Right) bottom = Math.Min(bottom, other.Y);
         }
-        return new Box(box.X, box.Y, Math.Max(box.W, right - box.X), Math.Max(box.H, bottom - box.Y));
+        if (!plain) return (Between(box.X, right, bottom), false);
+
+        int edge = box.Right, left = box.X;
+        while (edge < right && IsPlainColumn(edge)) edge++;
+        while (left > 0 && box.X - left < box.W + block.LineHeight * 4 && IsPlainColumn(left - 1)) left--;
+        int spaceRight = edge - box.Right, spaceLeft = box.X - left;
+        bool button = block.Lines == 1 && edge < right && spaceLeft < box.W + block.LineHeight * 4
+            && spaceLeft > block.LineHeight / 3 && Math.Abs(spaceLeft - spaceRight) <= block.LineHeight / 3;
+        if (edge < right) edge -= EdgeMargin;
+        int x = button ? left + EdgeMargin : box.X;
+        int floor = box.Bottom;
+        while (floor < bottom && IsPlainRow(floor)) floor++;
+        if (floor < bottom) floor -= EdgeMargin;
+        return (Between(x, edge, floor), button);
+
+        Box Between(int x, int toRight, int toBottom) => new(x, box.Y, Math.Max(box.Right, toRight) - x, Math.Max(box.H, toBottom - box.Y));
+        bool IsPlainColumn(int x) => Enumerable.Range(box.Y, box.H).All(y => IsNear(frame, x, y, background));
+        bool IsPlainRow(int y) => Enumerable.Range(box.X, Math.Max(box.W, edge - box.X)).All(x => IsNear(frame, x, y, background));
+    }
+
+    const int EdgeMargin = 4;
+
+    /// <summary>Pictures and video have no even background, so their shapes say nothing about where text may go.</summary>
+    static bool IsPlain(Frame frame, Box box, Color background)
+    {
+        int near = 0;
+        for (int y = box.Y; y < box.Bottom; y++)
+            for (int x = box.X; x < box.Right; x++)
+                if (IsNear(frame, x, y, background)) near++;
+        return near > box.W * box.H * 0.45;
+    }
+
+    static bool IsNear(Frame frame, int x, int y, Color colour)
+    {
+        const int Same = 12 * 12;
+        int i = (y * frame.W + x) * 4;
+        return Distance(colour, Color.FromRgb(frame.Pixels[i + 2], frame.Pixels[i + 1], frame.Pixels[i])) <= Same;
     }
 
     /// <summary>The background is the most common colour in the box; the text is the one furthest from it that is still common.</summary>

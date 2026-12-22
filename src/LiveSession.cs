@@ -212,7 +212,8 @@ public sealed class LiveSession
         foreach (var block in blocks.Where(b => !kept.Any(k => IsSame(b, k.Block))))
         {
             var (back, fore) = Patches.ColoursOf(frame, block.Box);
-            var patch = new Patch("", block.Box, Patches.RoomFor(block, all, frame.W, frame.H), block.LineHeight, block.Lines, back, fore);
+            var (room, centred) = Patches.RoomFor(frame, block, all, back);
+            var patch = new Patch("", block.Box, room, block.LineHeight, block.Lines, back, fore, centred);
             added.Add(new Item(block, patch, Patches.InkOf(frame, Core(block), fore)));
         }
         _items.AddRange(added);

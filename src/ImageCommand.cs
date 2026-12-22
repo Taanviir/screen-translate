@@ -60,7 +60,8 @@ static class ImageCommand
             var patches = blocks.Select((b, i) =>
             {
                 var (back, fore) = Patches.ColoursOf(frame, b.Box);
-                return new Patch(texts[i], b.Box, Patches.RoomFor(b, blocks, frame.W, frame.H), b.LineHeight, b.Lines, back, fore);
+                var (room, centred) = Patches.RoomFor(frame, b, blocks, back);
+                return new Patch(texts[i], b.Box, room, b.LineHeight, b.Lines, back, fore, centred);
             }).ToList();
             Render(picture, patches, to.IsRightToLeft, output);
             return 0;

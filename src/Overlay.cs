@@ -6,7 +6,7 @@ using System.Windows.Media;
 namespace ScreenTranslate;
 
 /// <summary>A translated patch in capture coordinates, coloured like the text it covers.</summary>
-public sealed record Patch(string Text, Box Box, Box Room, int LineHeight, int Lines, Color Background, Color Foreground);
+public sealed record Patch(string Text, Box Box, Box Room, int LineHeight, int Lines, Color Background, Color Foreground, bool Centred);
 
 /// <summary>Draws patches over the screen. It works in physical pixels and undoes the DPI scale itself.</summary>
 public sealed class PatchView : FrameworkElement
@@ -39,9 +39,11 @@ public sealed class PatchView : FrameworkElement
     {
         var text = Fit(p);
         double textWidth = Math.Min(text.Width, text.MaxTextWidth);
-        var area = new Rect(p.Box.X, p.Box.Y, Math.Max(p.Box.W, textWidth + 4), Math.Max(p.Box.H, text.Height));
+        double areaWidth = Math.Max(p.Box.W, textWidth + 4);
+        double left = p.Centred ? Math.Clamp(p.Box.X + (p.Box.W - areaWidth) / 2, p.Room.X, Math.Max(p.Room.X, p.Room.Right - areaWidth)) : p.Box.X;
+        var area = new Rect(left, p.Box.Y, areaWidth, Math.Max(p.Box.H, text.Height));
         dc.DrawRoundedRectangle(new SolidColorBrush(p.Background), null, area, 3, 3);
-        double x = _rightToLeft ? area.Right - 2 - text.MaxTextWidth : area.X + 2;
+        double x = p.Centred ? area.X + (area.Width - text.MaxTextWidth) / 2 : _rightToLeft ? area.Right - 2 - text.MaxTextWidth : area.X + 2;
         dc.DrawText(text, new Point(x, area.Y + (area.Height - text.Height) / 2));
     }
 
@@ -52,6 +54,7 @@ public sealed class PatchView : FrameworkElement
         while (true)
         {
             var text = Format(p.Text, size, new SolidColorBrush(p.Foreground));
+            if (p.Centred) text.TextAlignment = TextAlignment.Center;
             if (Fits(p.Box) || Fits(p.Room) || size <= MinimumSize) return text;
             size = Math.Max(MinimumSize, size * 0.92);
 
