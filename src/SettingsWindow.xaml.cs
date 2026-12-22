@@ -28,7 +28,7 @@ public partial class SettingsWindow : Window
         {
             [ScreenKeys] = settings.ScreenHotkey, [RegionKeys] = settings.RegionHotkey,
             [LastAreaKeys] = settings.LastAreaHotkey, [PauseKeys] = settings.PauseHotkey,
-            [CopyKeys] = settings.CopyHotkey, [PeekKeys] = settings.PeekHotkey,
+            [SnipKeys] = settings.SnipHotkey, [CopyKeys] = settings.CopyHotkey, [PeekKeys] = settings.PeekHotkey,
         };
         foreach (var (box, hotkey) in _hotkeys) box.Text = hotkey.ToString();
         using var run = Registry.CurrentUser.OpenSubKey(RunKey);
@@ -90,6 +90,7 @@ public partial class SettingsWindow : Window
         (_settings.DeepLKey, _settings.GoogleKey) = (_deepLKey, _googleKey);
         (_settings.ScreenHotkey, _settings.RegionHotkey) = (_hotkeys[ScreenKeys], _hotkeys[RegionKeys]);
         (_settings.LastAreaHotkey, _settings.PauseHotkey) = (_hotkeys[LastAreaKeys], _hotkeys[PauseKeys]);
+        _settings.SnipHotkey = _hotkeys[SnipKeys];
         (_settings.CopyHotkey, _settings.PeekHotkey) = (_hotkeys[CopyKeys], _hotkeys[PeekKeys]);
         using (var run = Registry.CurrentUser.CreateSubKey(RunKey))
         {

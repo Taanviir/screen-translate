@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace ScreenTranslate;
 
@@ -87,32 +88,44 @@ public sealed class PatchView : FrameworkElement
         new(text, CultureInfo.CurrentUICulture, _rightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight, Font, size, brush, 1);
 }
 
+/// <summary>Holds the patches. Over the live screen it lets clicks through. With a still picture it covers the screen and takes the clicks.</summary>
 public sealed class OverlayWindow : Window
 {
     public readonly PatchView View = new();
     readonly Box _area;
+    readonly bool _still;
 
-    public OverlayWindow(Box area)
+    public OverlayWindow(Box area, Frame? still)
     {
-        _area = area;
+        (_area, _still) = (area, still != null);
         Title = "Screen Translate overlay";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true;
-        Background = Brushes.Transparent;
+        Background = still != null ? PictureOf(still) : Brushes.Transparent;
+        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
         ShowInTaskbar = false;
-        ShowActivated = false;
+        ShowActivated = _still;
         Topmost = true;
-        IsHitTestVisible = false;
+        IsHitTestVisible = _still;
         Content = View;
     }
+
+    public static ImageBrush PictureOf(Frame frame) =>
+        new(BitmapSource.Create(frame.W, frame.H, 96, 96, PixelFormats.Bgr32, null, frame.Pixels, frame.W * 4)) { Stretch = Stretch.Fill };
 
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
         var hwnd = new WindowInteropHelper(this).Handle;
-        if (!Native.MakeOverlay(hwnd))
+        if (!_still && !Native.MakeOverlay(hwnd))
             throw new InvalidOperationException("Screen Translate needs Windows 10 version 2004 or later.");
-        Native.Place(hwnd, _area, activate: false);
+        Native.Place(hwnd, _area, activate: _still);
+    }
+
+    protected override void OnContentRendered(EventArgs e)
+    {
+        base.OnContentRendered(e);
+        if (_still) Activate();
     }
 }

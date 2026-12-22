@@ -133,6 +133,14 @@ static partial class Native
 
     public static bool IsDown(System.Windows.Input.Key key) => GetAsyncKeyState(System.Windows.Input.KeyInterop.VirtualKeyFromKey(key)) < 0;
 
+    /// <summary>Whether Esc or a mouse button is down or was pressed since the last call, whichever window had the focus.</summary>
+    public static bool WasDismissPressed()
+    {
+        const int Left = 1, Right = 2, Middle = 4, Escape = 0x1B;
+        // Count, not Any: every key has to be asked, or an old press is reported later.
+        return new[] { Left, Right, Middle, Escape }.Count(k => GetAsyncKeyState(k) != 0) > 0;
+    }
+
     public static void Unregister(nint hwnd, int id) => UnregisterHotKey(hwnd, id);
 
     static readonly nint Job = CreateKillOnCloseJob();

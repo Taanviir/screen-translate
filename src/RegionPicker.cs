@@ -7,33 +7,38 @@ using System.Windows.Shapes;
 
 namespace ScreenTranslate;
 
-/// <summary>Dims one monitor and lets the user drag out the area to translate.</summary>
+/// <summary>Dims one monitor, live or as a still picture, and lets the user drag out the area to translate.</summary>
 public sealed class RegionPicker : Window
 {
     const int SmallestSide = 24;
     readonly Box _monitor;
     readonly Canvas _canvas = new();
-    readonly Rectangle _selection = new() { Stroke = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6)), StrokeThickness = 2, Fill = new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF)) };
+    readonly Rectangle _selection = new() { Stroke = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6)), StrokeThickness = 2 };
+    readonly Path _shade = new() { Fill = new SolidColorBrush(Color.FromArgb(0x66, 0, 0, 0)) };
     Point? _start;
     Box? _result;
 
-    RegionPicker(Box monitor)
+    RegionPicker(Box monitor, Frame? still)
     {
         _monitor = monitor;
         Title = "Choose an area to translate";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true;
-        Background = new SolidColorBrush(Color.FromArgb(0x59, 0, 0, 0));
+        // Windows passes clicks through fully transparent pixels.
+        Background = still != null ? OverlayWindow.PictureOf(still) : new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
+        _canvas.Children.Add(_shade);
+        SizeChanged += (_, _) => Shade(Rect.Empty);
         ShowInTaskbar = false;
         Topmost = true;
         Cursor = Cursors.Cross;
         Content = _canvas;
     }
 
-    public static Box? Pick(Box monitor)
+    public static Box? Pick(Box monitor, Frame? still = null)
     {
-        var picker = new RegionPicker(monitor);
+        var picker = new RegionPicker(monitor, still);
         picker.ShowDialog();
         return picker._result;
     }
@@ -86,5 +91,8 @@ public sealed class RegionPicker : Window
         Canvas.SetLeft(_selection, area.X);
         Canvas.SetTop(_selection, area.Y);
         (_selection.Width, _selection.Height) = (area.Width, area.Height);
+        Shade(area);
     }
+
+    void Shade(Rect except) => _shade.Data = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(RenderSize)), new RectangleGeometry(except));
 }

@@ -15,7 +15,7 @@
       <Grid.RowDefinitions>
         <RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="Auto"/>
         <RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/>
-        <RowDefinition Height="44"/><RowDefinition Height="44"/>
+        <RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/>
       </Grid.RowDefinitions>
       <Label Style="{StaticResource Field}" Target="{Binding ElementName=From}">Translate _from</Label>
       <ComboBox x:Name="From" Grid.Column="1" VerticalAlignment="Center"/>
@@ -37,14 +37,16 @@
       <TextBox x:Name="RegionKeys" Grid.Row="5" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
       <Label Style="{StaticResource Field}" Grid.Row="6" Target="{Binding ElementName=LastAreaKeys}">Same area a_gain</Label>
       <TextBox x:Name="LastAreaKeys" Grid.Row="6" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
-      <Label Style="{StaticResource Field}" Grid.Row="7" Target="{Binding ElementName=PauseKeys}">_Pause</Label>
-      <TextBox x:Name="PauseKeys" Grid.Row="7" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
-      <Label Style="{StaticResource Field}" Grid.Row="8" Target="{Binding ElementName=CopyKeys}">_Copy translation</Label>
-      <TextBox x:Name="CopyKeys" Grid.Row="8" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
-      <Label Style="{StaticResource Field}" Grid.Row="9" Target="{Binding ElementName=PeekKeys}">Hold for _original</Label>
-      <TextBox x:Name="PeekKeys" Grid.Row="9" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="7" Target="{Binding ElementName=SnipKeys}">S_nip once</Label>
+      <TextBox x:Name="SnipKeys" Grid.Row="7" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="8" Target="{Binding ElementName=PauseKeys}">_Pause</Label>
+      <TextBox x:Name="PauseKeys" Grid.Row="8" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="9" Target="{Binding ElementName=CopyKeys}">_Copy translation</Label>
+      <TextBox x:Name="CopyKeys" Grid.Row="9" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="10" Target="{Binding ElementName=PeekKeys}">Hold for _original</Label>
+      <TextBox x:Name="PeekKeys" Grid.Row="10" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
     </Grid>
-    <TextBlock Opacity="0.75" TextWrapping="Wrap" Margin="0,4,0,0">Click a shortcut and press new keys to change it. Press any of the first three again to stop translating. Copy takes the text under the mouse, or everything if the mouse isn't on a translation.</TextBlock>
+    <TextBlock Opacity="0.75" TextWrapping="Wrap" Margin="0,4,0,0">Click a shortcut and press new keys to change it. Press any of the first three again to stop translating. A snip closes with Esc or a click. Copy takes the text under the mouse, or everything if the mouse isn't on a translation.</TextBlock>
     <CheckBox x:Name="Startup" Margin="0,16,0,0">Start with Windows</CheckBox>
     <TextBlock x:Name="Message" TextWrapping="Wrap" Margin="0,16,0,0" AutomationProperties.LiveSetting="Polite"/>
     <Button x:Name="SaveButton" Margin="0,16,0,0" HorizontalAlignment="Right" MinWidth="96" IsDefault="True" Click="SaveClicked">Save</Button>

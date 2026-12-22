@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace ScreenTranslate;
 
 /// <summary>
-/// Watches one area of the screen until stopped. It reads only what changed, and drops a patch as soon as the pixels under it move.
+/// Watches one area of the screen until stopped, or translates a still picture of it once. It reads only what changed, and drops a patch as soon as the pixels under it move.
 /// Everything here runs on the UI thread except the capture, the OCR and the translation calls.
 /// </summary>
 public sealed class LiveSession
@@ -35,7 +35,10 @@ public sealed class LiveSession
     public Box Area => _area;
     public bool Border => _border;
 
+    public bool IsSnip => _still != null;
+
     readonly Box _area;
+    readonly Frame? _still;
     readonly bool _border;
     readonly Ocr _ocr;
     readonly ITranslator _translator;
@@ -52,12 +55,12 @@ public sealed class LiveSession
     string? _status, _error, _notice;
     TaskCompletionSource? _paused;
 
-    public LiveSession(Box area, bool border, Ocr ocr, ITranslator translator, Settings settings, Dictionary<string, string> cache)
+    public LiveSession(Box area, bool border, Ocr ocr, ITranslator translator, Settings settings, Dictionary<string, string> cache, Frame? still = null)
     {
-        (_area, _border, _ocr, _translator, _cache) = (area, border, ocr, translator, cache);
+        (_area, _border, _ocr, _translator, _cache, _still) = (area, border, ocr, translator, cache, still);
         (_from, _to) = (settings.Source, settings.Target);
         _filter = new LanguageFilter(_from, _to);
-        _overlay = new OverlayWindow(area);
+        _overlay = new OverlayWindow(area, still);
     }
 
     public void Stop()
@@ -107,7 +110,7 @@ public sealed class LiveSession
             _overlay.Show();
             SetStatus("Reading the screen…");
             ready = Task.Run(() => _translator.PrepareAsync(_stop.Token));
-            await WatchAsync(ready);
+            await (_still != null ? ReadOnceAsync(_still, ready) : WatchAsync(ready));
         }
         catch (OperationCanceledException) { }
         finally
@@ -116,6 +119,24 @@ public sealed class LiveSession
             _overlay.Close();
             await ready.ContinueWith(_ => { }, TaskScheduler.Default);
         }
+    }
+
+    async Task ReadOnceAsync(Frame still, Task ready)
+    {
+        var dismissed = DismissedAsync();
+        var reading = ReadAsync(still, new Box(0, 0, _area.W, _area.H), ready, _stop.Token);
+        if (await Task.WhenAny(reading, dismissed) == reading && (await reading).Count == 0) SetStatus("Nothing to translate here.");
+        await dismissed;
+        Stop();
+    }
+
+    /// <summary>Waits for Esc or a click anywhere. Losing the focus does not count, because other apps take it at any time.</summary>
+    async Task DismissedAsync()
+    {
+        // The first call only forgets the click that drew the area.
+        Native.WasDismissPressed();
+        do await Task.Delay(50, _stop.Token);
+        while (!Native.WasDismissPressed());
     }
 
     async Task WatchAsync(Task ready)

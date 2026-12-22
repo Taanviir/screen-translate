@@ -14,10 +14,10 @@ public sealed record Hotkey(ModifierKeys Modifiers, Key Key)
     public override string ToString()
     {
         var parts = new List<string>();
+        if (Modifiers.HasFlag(ModifierKeys.Windows)) parts.Add("Win");
         if (Modifiers.HasFlag(ModifierKeys.Control)) parts.Add("Ctrl");
         if (Modifiers.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
         if (Modifiers.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");
-        if (Modifiers.HasFlag(ModifierKeys.Windows)) parts.Add("Win");
         parts.Add(Key is >= Key.D0 and <= Key.D9 ? Key.ToString()[1..] : Key.ToString());
         return string.Join("+", parts);
     }
@@ -39,6 +39,9 @@ public sealed class Settings
     public Hotkey PeekHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.O);
     public Hotkey LastAreaHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift, Key.R);
     public Hotkey PauseHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.P);
+
+    /// <summary>Without Alt, because pressing that closes an open menu before it can be snipped.</summary>
+    public Hotkey SnipHotkey { get; set; } = new(ModifierKeys.Windows | ModifierKeys.Shift, Key.X);
     public Box? LastArea { get; set; }
     public List<string> RecentLanguages { get; set; } = [];
     public string? DeepLKeyEncrypted { get; set; }

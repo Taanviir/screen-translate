@@ -8,7 +8,7 @@ namespace ScreenTranslate;
 
 public partial class App : Application
 {
-    const int ScreenId = 1, RegionId = 2, CopyId = 3, PeekId = 4, LastAreaId = 5, PauseId = 6, WmHotkey = 0x0312;
+    const int ScreenId = 1, RegionId = 2, CopyId = 3, PeekId = 4, LastAreaId = 5, PauseId = 6, SnipId = 7, WmHotkey = 0x0312;
     static readonly TimeSpan UnloadAfter = TimeSpan.FromMinutes(10);
 
     readonly Settings _settings = Settings.Load();
@@ -83,8 +83,9 @@ public partial class App : Application
         Native.Unregister(hwnd, ScreenId);
         Native.Unregister(hwnd, RegionId);
         Native.Unregister(hwnd, LastAreaId);
+        Native.Unregister(hwnd, SnipId);
         var taken = new List<string>();
-        foreach (var (id, hotkey) in new[] { (ScreenId, _settings.ScreenHotkey), (RegionId, _settings.RegionHotkey), (LastAreaId, _settings.LastAreaHotkey),
+        foreach (var (id, hotkey) in new[] { (ScreenId, _settings.ScreenHotkey), (RegionId, _settings.RegionHotkey), (LastAreaId, _settings.LastAreaHotkey), (SnipId, _settings.SnipHotkey),
                      (CopyId, _settings.CopyHotkey), (PeekId, _settings.PeekHotkey), (PauseId, _settings.PauseHotkey) })
             if (!Native.Register(hwnd, id, hotkey)) taken.Add(hotkey.ToString());
         ReleaseSessionHotkeys();
@@ -130,6 +131,8 @@ public partial class App : Application
             menu.Items.Add(TrayMenu.Item("Translate area…", ToggleRegion, _settings.RegionHotkey));
             if (_settings.LastArea is { } area && Native.IsOnScreen(area))
                 menu.Items.Add(TrayMenu.Item("Translate the same area again", ToggleLastArea, _settings.LastAreaHotkey));
+            // The menu has to be gone before the screen freezes, or it is in the picture.
+            menu.Items.Add(TrayMenu.Item("Snip and translate once…", async () => { await Task.Delay(200); Snip(); }, _settings.SnipHotkey));
         }
         else
         {
@@ -215,6 +218,7 @@ public partial class App : Application
         else if (id == PeekId) Peek();
         else if (id == LastAreaId) ToggleLastArea();
         else if (id == PauseId) TogglePause();
+        else if (id == SnipId) Snip();
         return 0;
     }
 
@@ -235,6 +239,20 @@ public partial class App : Application
         Start(chosen, border: true);
     }
 
+    void Snip()
+    {
+        if (_picking) return;
+        bool close = _session is { IsSnip: true };
+        StopSession();
+        if (close) return;
+        var monitor = Native.MonitorUnderCursor();
+        var screen = Native.Capture(monitor);
+        _picking = true;
+        var area = RegionPicker.Pick(monitor, screen);
+        _picking = false;
+        if (area is { } chosen) Start(chosen, border: true, screen.Crop(chosen.Offset(-monitor.X, -monitor.Y)));
+    }
+
     bool StopSession()
     {
         if (_session == null) return false;
@@ -245,7 +263,7 @@ public partial class App : Application
         return true;
     }
 
-    async void Start(Box area, bool border)
+    async void Start(Box area, bool border, Frame? still = null)
     {
         if (Assets.MissingBytes(_settings.Engine) > 0)
         {
@@ -256,8 +274,8 @@ public partial class App : Application
         _translator ??= Translator.Create(_settings);
         Native.Register(_messages!.Handle, CopyId, _settings.CopyHotkey);
         Native.Register(_messages.Handle, PeekId, _settings.PeekHotkey);
-        Native.Register(_messages.Handle, PauseId, _settings.PauseHotkey);
-        var session = _session = new LiveSession(area, border, _ocr, _translator, _settings, _cache);
+        if (still == null) Native.Register(_messages.Handle, PauseId, _settings.PauseHotkey);
+        var session = _session = new LiveSession(area, border, _ocr, _translator, _settings, _cache, still);
         ShowState();
         try { await session.RunAsync(); }
         catch (Exception e)

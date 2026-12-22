@@ -29,11 +29,13 @@ Uninstalling asks whether to delete the models and settings too.
 - `Ctrl+Alt+Shift+R` translates the same area as last time.
 - Press any of them again to stop.
 
-While it is translating:
+`Win+Shift+X` works like the Snipping Tool. The screen freezes, you drag out an area, and it is translated once. The result stays until you press Esc or click. Use it for menus and subtitles that would be gone before you finish dragging.
+
+While a translation is showing:
 
 - `Ctrl+Alt+C` copies the translation under your mouse. If the mouse isn't on one, it copies all of them.
 - Hold `Ctrl+Alt+O` to see the original.
-- `Ctrl+Alt+P` pauses. The translations stay where they are, and the app stops reading the screen until you press it again.
+- `Ctrl+Alt+P` pauses, except in a snip. The translations stay where they are, and the app stops reading the screen until you press it again.
 - The tray icon has a green dot, or an orange one while paused.
 
 You can click through the translations as if they weren't there. Right-click the tray icon to switch languages, which also works while translating. It lists the ones you used last and a few common ones; "More languages…" opens the settings. Double-click it to change the translator or the shortcuts.
