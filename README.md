@@ -14,22 +14,27 @@ These are sample pictures run through the app with the local model.
 
 ## Download
 
-1. Download the zip from the [latest release](https://github.com/Taanviir/screen-translate/releases/latest) and unpack it.
-2. Run `ScreenTranslate.exe`. Windows may warn you because the app isn't signed. Choose "More info", then "Run anyway".
+1. Download the `setup.exe` from the [latest release](https://github.com/Taanviir/screen-translate/releases/latest) and run it. It doesn't need admin rights.
+2. Windows may warn you because the app isn't signed. Choose "More info", then "Run anyway".
 3. The first start downloads about 1.5 GB of models to `%LOCALAPPDATA%\ScreenTranslate`.
 
-It needs 64-bit Windows 10 version 2004 or later. You don't need to install .NET.
+It needs 64-bit Windows 10 version 2004 or later. You don't need to install .NET. To run it without installing, use the zip instead.
+
+Uninstalling asks whether to delete the models and settings too.
 
 ## Use
 
 - `Ctrl+Alt+T` translates the monitor your mouse is on.
 - `Ctrl+Alt+R` lets you drag out an area to translate. Esc cancels.
-- Press either one again to stop.
+- `Ctrl+Alt+Shift+R` translates the same area as last time.
+- Press any of them again to stop.
 
 While it is translating:
 
 - `Ctrl+Alt+C` copies the translation under your mouse. If the mouse isn't on one, it copies all of them.
 - Hold `Ctrl+Alt+O` to see the original.
+- `Ctrl+Alt+P` pauses. The translations stay where they are, and the app stops reading the screen until you press it again.
+- The tray icon has a green dot, or an orange one while paused.
 
 You can click through the translations as if they weren't there. Right-click the tray icon to switch languages, which also works while translating. Double-click it to change the translator or the shortcuts.
 
@@ -44,6 +49,8 @@ dotnet publish src -c Release -o dist
 ```
 
 Copy the whole `dist` folder to a Windows drive and run `ScreenTranslate.exe`.
+
+`installer/build.sh` makes the release zip and the installer. It runs in WSL and needs a folder with [Inno Setup](https://jrsoftware.org/isinfo.php) on a Windows drive.
 
 ## Translators
 
@@ -64,7 +71,7 @@ With DeepL or Google, the text on your screen leaves your PC. Windows encrypts t
 - An area that keeps changing without needing translation is read less often. Foreign text that appears there can take up to 4 seconds longer to show.
 - Subtitles over moving video appear about half a second late, plus the time to translate them.
 - Menu items and buttons near each other are translated together, because a word like "Beenden" means little alone. A single word with nothing beside it can still come out wrong.
-- The app uses about 300 to 500 MB of memory while reading. The local model takes another 2.7 GB until it unloads.
+- The app uses about 300 to 500 MB of memory while reading. The local model takes another 2.7 GB until it unloads. Pausing doesn't unload it.
 - Text already in your target language stays as it is.
 - Protected video and some exclusive fullscreen games capture as black, so there is nothing to read.
 - Screenshots and screen sharing don't show the translations, because the app hides its overlay from every capture, including its own.
@@ -76,7 +83,7 @@ With DeepL or Google, the text on your screen leaves your PC. Windows encrypts t
 3. `Layout.cs` joins wrapped lines into paragraphs and keeps menu items apart.
 4. `LanguageFilter.cs` drops text that is already in the target language.
 5. `Translators.cs` translates each paragraph on its own and each group of menu items as one list. The local model runs in a private llama.cpp server that stops 10 minutes after the last use.
-6. `Overlay.cs` draws each translation in the colours of the text it covers.
+6. `Patches.cs` finds the colours of the text and how much room its card or button has, and `Overlay.cs` draws the translation there.
 
 To test without the overlay, run it on a picture. It writes the picture and a log with timings:
 
