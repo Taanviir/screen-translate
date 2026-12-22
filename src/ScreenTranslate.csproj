@@ -14,7 +14,7 @@
     <SelfContained>true</SelfContained>
     <DebugType>embedded</DebugType>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
-    <Version>1.1.1</Version>
+    <Version>1.1.2</Version>
     <!-- Keeps the folder it was built in out of the published files. -->
     <PathMap>$(MSBuildProjectDirectory)=src</PathMap>
   </PropertyGroup>
