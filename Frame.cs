@@ -5,6 +5,7 @@ public readonly record struct Box(int X, int Y, int W, int H)
     public int Right => X + W;
     public int Bottom => Y + H;
     public bool Intersects(Box o) => X < o.Right && o.X < Right && Y < o.Bottom && o.Y < Bottom;
+    public double DistanceTo(int x, int y) => double.Hypot(Math.Max(0, Math.Max(X - x, x - Right)), Math.Max(0, Math.Max(Y - y, y - Bottom)));
     public Box Offset(int dx, int dy) => new(X + dx, Y + dy, W, H);
 
     public Box Union(Box o)

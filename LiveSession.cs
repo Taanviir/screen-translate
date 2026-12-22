@@ -12,22 +12,25 @@ public sealed class LiveSession
 
     /// <summary>An area that keeps changing without ever needing translation rests for this many times as long as reading it took.</summary>
     const int RestFactor = 10, DullReadsBeforeRest = 3;
-    static readonly TimeSpan LongestRest = TimeSpan.FromSeconds(4), Forget = TimeSpan.FromSeconds(10), UsefulFor = TimeSpan.FromSeconds(60), Recent = TimeSpan.FromSeconds(3);
+    static readonly TimeSpan LongestRest = TimeSpan.FromSeconds(4), Forget = TimeSpan.FromSeconds(10), UsefulFor = TimeSpan.FromSeconds(60);
+
+    /// <summary>Moving pictures with text on them, such as subtitled video, are read this many times slower than they could be.</summary>
+    const int Breather = 4;
 
     const int MergeWithin = 48;
 
     sealed record Pending(Box Box, List<Box> Tiles, TimeSpan First, TimeSpan Last);
-    sealed record History(int DullReads, TimeSpan ReadAt, TimeSpan RestUntil, TimeSpan UsefulUntil);
+    sealed record History(int DullReads, TimeSpan ReadAt, TimeSpan RestUntil, TimeSpan UsefulUntil, TimeSpan Took);
 
-    sealed class Item(TextBlock block, Patch patch)
+    sealed class Item(TextBlock block, Patch patch, bool[]? ink)
     {
         public readonly TextBlock Block = block;
+        public readonly bool[]? Ink = ink;
         public Patch Patch = patch;
-        public bool Translated;
-        /// <summary>The same text was found again after the picture behind it changed, as with subtitles. Only a new reading may remove it.</summary>
-        public bool Steady;
-        public readonly CancellationTokenSource Cancel = new();
+        public bool Translated, Gone;
     }
+
+    sealed record Job(List<Item> Items, CancellationTokenSource Cancel);
 
     readonly Box _area;
     readonly bool _border;
@@ -37,11 +40,10 @@ public sealed class LiveSession
     readonly Language _to;
     readonly LanguageFilter _filter;
     readonly Dictionary<string, string> _cache;
-    readonly SemaphoreSlim _slots;
+    readonly List<Job> _waiting = [], _running = [];
     readonly CancellationTokenSource _stop = new();
     readonly OverlayWindow _overlay;
     readonly List<Item> _items = [];
-    readonly List<(TextBlock Block, TimeSpan At)> _justRemoved = [];
     readonly Dictionary<Box, History> _tiles = [];
     readonly Stopwatch _clock = Stopwatch.StartNew();
     string? _status, _error;
@@ -51,7 +53,6 @@ public sealed class LiveSession
         (_area, _border, _ocr, _translator, _cache) = (area, border, ocr, translator, cache);
         (_from, _to) = (settings.Source, settings.Target);
         _filter = new LanguageFilter(_from, _to);
-        _slots = new SemaphoreSlim(translator.Parallelism);
         _overlay = new OverlayWindow(area);
     }
 
@@ -97,12 +98,10 @@ public sealed class LiveSession
             if (changed.Count > 0)
             {
                 dirty = Join(dirty, changed, now);
-                _justRemoved.RemoveAll(r => now - r.At > Recent);
-                var gone = _items.Where(i => !i.Steady && changed.Any(i.Block.Box.Intersects) && frame.Differs(before, Core(i.Block))).ToList();
-                _justRemoved.AddRange(gone.Select(i => (i.Block, now)));
-                Remove(gone);
+                Remove(_items.Where(i => changed.Any(i.Block.Box.Intersects) && frame.Differs(before, Core(i.Block))
+                    && !(i.Ink != null && Patches.IsInkThere(frame, Core(i.Block), i.Patch.Foreground, i.Ink))).ToList());
             }
-            var due = dirty.Where(p => (now - p.Last >= Settle || now - p.First >= LongestWait) && (now - p.Last >= Quiet || p.Tiles.Any(t => !IsResting(t, now)))).ToList();
+            var due = dirty.Where(p => (now - p.Last >= Settle || now - p.First >= LongestWaitFor(p, now)) && (now - p.Last >= Quiet || p.Tiles.Any(t => !IsResting(t, now)))).ToList();
             dirty = dirty.Except(due).ToList();
             foreach (var area in due)
             {
@@ -111,6 +110,14 @@ public sealed class LiveSession
                 Remember(area.Tiles, found, _clock.Elapsed - started);
             }
         }
+    }
+
+    TimeSpan LongestWaitFor(Pending area, TimeSpan now)
+    {
+        var useful = area.Tiles.Select(t => _tiles.GetValueOrDefault(t)).Where(h => h != null && now < h.UsefulUntil).ToList();
+        if (useful.Count == 0) return LongestWait;
+        var wait = useful.Max(h => h!.Took) * Breather;
+        return wait < Settle ? Settle : wait > LongestWait ? LongestWait : wait;
     }
 
     static List<Pending> Join(List<Pending> dirty, List<Box> changed, TimeSpan now) =>
@@ -147,11 +154,11 @@ public sealed class LiveSession
         {
             var before = _tiles.GetValueOrDefault(tile);
             if (found.Any(b => b.Box.Intersects(tile)))
-                _tiles[tile] = new History(0, now, TimeSpan.Zero, now + UsefulFor);
+                _tiles[tile] = new History(0, now, TimeSpan.Zero, now + UsefulFor, took);
             else if (before == null || now >= before.UsefulUntil)
             {
                 int dull = before != null && now - before.ReadAt < Forget ? before.DullReads + 1 : 1;
-                _tiles[tile] = new History(dull, now, dull >= DullReadsBeforeRest ? now + rest : TimeSpan.Zero, TimeSpan.Zero);
+                _tiles[tile] = new History(dull, now, dull >= DullReadsBeforeRest ? now + rest : TimeSpan.Zero, TimeSpan.Zero, took);
             }
         }
     }
@@ -176,41 +183,88 @@ public sealed class LiveSession
         Remove(replaced.Except(kept).ToList());
 
         var all = _items.Select(i => i.Block).Concat(blocks).ToList();
+        var added = new List<Item>();
         foreach (var block in blocks.Where(b => !kept.Any(k => IsSame(b, k.Block))))
         {
             var (back, fore) = Patches.ColoursOf(frame, block.Box);
-            var item = new Item(block, new Patch("", block.Box, Patches.RoomFor(block, all, frame.W, frame.H), block.LineHeight, block.Lines, back, fore)) { Steady = _justRemoved.Any(r => IsSame(r.Block, block)) };
-            _items.Add(item);
-            _ = TranslateAsync(item, ready);
+            var patch = new Patch("", block.Box, Patches.RoomFor(block, all, frame.W, frame.H), block.LineHeight, block.Lines, back, fore);
+            added.Add(new Item(block, patch, Patches.InkOf(frame, Core(block), fore)));
         }
+        _items.AddRange(added);
+        _waiting.AddRange(Layout.Batch(added.Where(i => !ShowKnown(i)), i => i.Block)
+            .Select(items => new Job(items, CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))));
+        _ = StartWaitingAsync(ready);
         UpdateStatus(ready);
         return blocks;
     }
 
-    async Task TranslateAsync(Item item, Task ready)
+    bool ShowKnown(Item item)
     {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, item.Cancel.Token);
-        try
-        {
-            if (!_cache.TryGetValue(item.Block.Text, out var text))
-            {
-                await ready.WaitAsync(linked.Token);
-                await _slots.WaitAsync(linked.Token);
-                try { text = await _translator.TranslateAsync(item.Block.Text, _from, _to, linked.Token); }
-                finally { _slots.Release(); }
-                _cache[item.Block.Text] = text;
-            }
-            item.Patch = item.Patch with { Text = text };
-            _error = null;
-        }
-        catch (OperationCanceledException) when (linked.IsCancellationRequested) { return; }
+        if (!_cache.TryGetValue(item.Block.Text, out var text)) return false;
+        item.Patch = item.Patch with { Text = text };
+        return item.Translated = true;
+    }
+
+    /// <summary>Fills the translator's free places, starting with the text nearest the mouse.</summary>
+    async Task StartWaitingAsync(Task ready)
+    {
+        try { await ready; }
         catch (Exception e)
         {
-            ErrorLog.Write("translate", e);
-            _error = e is OperationCanceledException ? "The translation timed out." : e.Message;
+            if (_stop.IsCancellationRequested) return;
+            Fail(e, _waiting.SelectMany(j => j.Items));
+            _waiting.Clear();
+            UpdateStatus(ready);
+            return;
         }
-        item.Translated = true;
+        var (x, y) = Native.Cursor();
+        while (!_stop.IsCancellationRequested && _running.Count < _translator.Parallelism && _waiting.Count > 0)
+        {
+            var next = _waiting.MinBy(j => j.Items.Min(i => i.Block.Box.DistanceTo(x - _area.X, y - _area.Y)))!;
+            _waiting.Remove(next);
+            var wanted = next.Items.Where(i => !i.Gone && !ShowKnown(i)).ToList();
+            if (wanted.Count > 0) _ = TranslateAsync(next with { Items = wanted }, ready);
+            else
+            {
+                next.Cancel.Dispose();
+                UpdateStatus(ready);
+            }
+        }
+    }
+
+    async Task TranslateAsync(Job job, Task ready)
+    {
+        _running.Add(job);
+        var ct = job.Cancel.Token;
+        try
+        {
+            var texts = await _translator.TranslateAsync(job.Items.Select(i => i.Block.Text).ToList(), _from, _to, ct);
+            ct.ThrowIfCancellationRequested();
+            foreach (var (item, text) in job.Items.Zip(texts))
+            {
+                _cache[item.Block.Text] = text;
+                item.Patch = item.Patch with { Text = text };
+                item.Translated = true;
+            }
+            _error = null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception e) { Fail(e, job.Items); }
+        finally
+        {
+            _running.Remove(job);
+            job.Cancel.Dispose();
+        }
+        if (_stop.IsCancellationRequested) return;
         UpdateStatus(ready);
+        await StartWaitingAsync(ready);
+    }
+
+    void Fail(Exception e, IEnumerable<Item> items)
+    {
+        ErrorLog.Write("translate", e);
+        _error = e is OperationCanceledException ? "The translation timed out." : e.Message;
+        foreach (var item in items) item.Translated = true;
     }
 
     void Remove(List<Item> items)
@@ -218,9 +272,10 @@ public sealed class LiveSession
         if (items.Count == 0) return;
         foreach (var item in items)
         {
-            item.Cancel.Cancel();
+            item.Gone = true;
             _items.Remove(item);
         }
+        foreach (var job in _running.Where(j => j.Items.All(i => i.Gone)).ToList()) job.Cancel.Cancel();
         Redraw();
     }
 
@@ -236,7 +291,8 @@ public sealed class LiveSession
     void Redraw()
     {
         if (_stop.IsCancellationRequested) return;
-        var visible = _items.Where(i => i.Patch.Text.Length > 0 && !i.Patch.Text.Equals(i.Block.Text, StringComparison.OrdinalIgnoreCase));
-        _overlay.View.Show(visible.Select(i => i.Patch).ToList(), _status, _to.IsRightToLeft, _border);
+        _overlay.View.Show(_items.Where(IsShown).Select(i => i.Patch).ToList(), _status, _to.IsRightToLeft, _border);
     }
+
+    static bool IsShown(Item i) => i.Patch.Text.Length > 0 && !i.Patch.Text.Equals(i.Block.Text, StringComparison.OrdinalIgnoreCase);
 }

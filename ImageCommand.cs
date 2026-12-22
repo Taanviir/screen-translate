@@ -46,7 +46,13 @@ static class ImageCommand
                 await translator.PrepareAsync(default);
                 log.AppendLine($"load {clock.ElapsedMilliseconds} ms");
                 clock.Restart();
-                texts = await Task.WhenAll(blocks.Select(b => translator.TranslateAsync(b.Text, from, to, default)));
+                var known = new Dictionary<TextBlock, string>();
+                foreach (var chunk in Layout.Batch(blocks, b => b).Chunk(translator.Parallelism))
+                {
+                    var done = await Task.WhenAll(chunk.Select(b => translator.TranslateAsync(b.Select(t => t.Text).ToList(), from, to, default)));
+                    foreach (var (block, text) in chunk.Zip(done).SelectMany(p => p.First.Zip(p.Second))) known[block] = text;
+                }
+                texts = blocks.Select(b => known[b]).ToArray();
                 log.AppendLine($"translate {clock.ElapsedMilliseconds} ms");
             }
             for (int i = 0; i < blocks.Count; i++) log.AppendLine($"  [{blocks[i].Lines}] {blocks[i].Text} => {texts[i]}");

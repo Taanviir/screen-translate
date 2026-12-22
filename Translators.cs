@@ -14,7 +14,9 @@ public interface ITranslator : IDisposable
 {
     int Parallelism { get; }
     Task PrepareAsync(CancellationToken ct);
-    Task<string> TranslateAsync(string text, Language? from, Language to, CancellationToken ct);
+
+    /// <param name="texts">One text, or several short labels such as menu items that make sense of each other.</param>
+    Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct);
 }
 
 public static class Translator
@@ -100,7 +102,7 @@ public sealed class LocalTranslator : ITranslator
                 {
                     Address = address;
                     // Compiles the GPU shaders and caches the instruction in every slot while the screen is still being read.
-                    await Task.WhenAll(Enumerable.Range(0, Parallelism).Select(_ => TranslateAsync("你好", null, Languages.Find("en")!, ct)));
+                    await Task.WhenAll(Enumerable.Range(0, Parallelism).Select(_ => TranslateAsync(["你好"], null, Languages.Find("en")!, ct)));
                     return;
                 }
             }
@@ -112,22 +114,35 @@ public sealed class LocalTranslator : ITranslator
 
     string Address { get; set; } = "";
 
-    public async Task<string> TranslateAsync(string text, Language? from, Language to, CancellationToken ct)
+    /// <summary>The prompts are the ones Hy-MT3 was trained on. A menu word alone is ambiguous, so labels go together as one list.</summary>
+    public async Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct)
+    {
+        if (texts.Count == 1)
+            return [await AskAsync($"Translate the following text into {to.Name}. Note that you should only output the translated result " +
+                                   $"without any additional explanation:\n\n{texts[0]}", texts[0].Length, ct)];
+
+        var list = await AskAsync(WithBackground("Each line is a separate menu item or button in an app.", string.Join("\n", texts), to), texts.Sum(t => t.Length + 10), ct);
+        var lines = list.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length == texts.Count) return lines;
+
+        var single = new List<string>();
+        foreach (var text in texts)
+            single.Add(await AskAsync(WithBackground($"The text is a menu item or button in an app. Other items beside it: {string.Join(", ", texts.Where(t => t != text))}", text, to), text.Length, ct));
+        return [.. single];
+    }
+
+    static string WithBackground(string background, string text, Language to) =>
+        $"[Background Information]\n{background}\n\nPlease translate the following text into {to.Name}, taking the provided background " +
+        $"information into consideration.\n\n[Source Text]\n{text}";
+
+    async Task<string> AskAsync(string prompt, int length, CancellationToken ct)
     {
         var request = new
         {
-            messages = new[]
-            {
-                new
-                {
-                    role = "user",
-                    content = $"Translate the following text into {to.Name}. Note that you should only output the translated result " +
-                              $"without any additional explanation:\n\n{text}",
-                },
-            },
+            messages = new[] { new { role = "user", content = prompt } },
             temperature = 0,
             repeat_penalty = 1.05,
-            max_tokens = Math.Min(1024, 64 + text.Length * 3),
+            max_tokens = Math.Min(1024, 64 + length * 3),
         };
         using var response = await _http.PostAsJsonAsync(Address + "v1/chat/completions", request, ct);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
@@ -168,15 +183,15 @@ public sealed class DeepLTranslator(string key) : ITranslator
     public Task PrepareAsync(CancellationToken ct) =>
         key.Length > 0 ? Task.CompletedTask : throw new InvalidOperationException("Add a DeepL API key in Settings.");
 
-    public async Task<string> TranslateAsync(string text, Language? from, Language to, CancellationToken ct)
+    public async Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct)
     {
-        var body = new Dictionary<string, object> { ["text"] = new[] { text }, ["target_lang"] = to.DeepLTarget };
+        var body = new Dictionary<string, object> { ["text"] = texts, ["target_lang"] = to.DeepLTarget };
         if (from != null) body["source_lang"] = from.DeepLSource;
         using var request = new HttpRequestMessage(HttpMethod.Post, _host + "/v2/translate") { Content = JsonContent.Create(body) };
         request.Headers.Authorization = new AuthenticationHeaderValue("DeepL-Auth-Key", key);
         using var response = await _http.SendAsync(request, ct);
         var result = await Translator.ReadAsync(response, "DeepL", ct);
-        return result.GetProperty("translations")[0].GetProperty("text").GetString()!;
+        return result.GetProperty("translations").EnumerateArray().Select(t => t.GetProperty("text").GetString()!).ToArray();
     }
 
     public void Dispose() => _http.Dispose();
@@ -191,15 +206,15 @@ public sealed class GoogleTranslator(string key) : ITranslator
     public Task PrepareAsync(CancellationToken ct) =>
         key.Length > 0 ? Task.CompletedTask : throw new InvalidOperationException("Add a Google Cloud API key in Settings.");
 
-    public async Task<string> TranslateAsync(string text, Language? from, Language to, CancellationToken ct)
+    public async Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct)
     {
-        var body = new Dictionary<string, object> { ["q"] = text, ["target"] = to.GoogleCode, ["format"] = "text" };
+        var body = new Dictionary<string, object> { ["q"] = texts, ["target"] = to.GoogleCode, ["format"] = "text" };
         if (from != null) body["source"] = from.GoogleCode;
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://translation.googleapis.com/language/translate/v2") { Content = JsonContent.Create(body) };
         request.Headers.Add("X-goog-api-key", key);
         using var response = await _http.SendAsync(request, ct);
         var result = await Translator.ReadAsync(response, "Google", ct);
-        return result.GetProperty("data").GetProperty("translations")[0].GetProperty("translatedText").GetString()!;
+        return result.GetProperty("data").GetProperty("translations").EnumerateArray().Select(t => t.GetProperty("translatedText").GetString()!).ToArray();
     }
 
     public void Dispose() => _http.Dispose();

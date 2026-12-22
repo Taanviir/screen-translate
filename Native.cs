@@ -33,6 +33,12 @@ static partial class Native
     [LibraryImport("kernel32.dll")] private static unsafe partial int SetInformationJobObject(nint job, int infoClass, void* info, int length);
     [LibraryImport("kernel32.dll")] private static partial int AssignProcessToJobObject(nint job, nint process);
 
+    public static (int X, int Y) Cursor()
+    {
+        GetCursorPos(out var p);
+        return (p.X, p.Y);
+    }
+
     public static Box MonitorUnderCursor()
     {
         GetCursorPos(out var p);

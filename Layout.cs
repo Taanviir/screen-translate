@@ -5,6 +5,49 @@ public sealed record TextBlock(string Text, Box Box, int LineHeight, int Lines);
 
 public static class Layout
 {
+    const int MostTogether = 10;
+
+    /// <summary>Puts menu items and buttons that sit near each other together, and everything else on its own.</summary>
+    public static List<List<T>> Batch<T>(IEnumerable<T> items, Func<T, TextBlock> blockOf)
+    {
+        var batches = new List<List<T>>();
+        foreach (var item in items)
+        {
+            var block = blockOf(item);
+            var near = IsLabel(block) ? batches.Where(b => b.Any(o => AreNeighbours(blockOf(o), block))).ToList() : [];
+            batches.RemoveAll(near.Contains);
+            batches.Add([.. near.SelectMany(b => b), item]);
+        }
+        return batches.SelectMany(b => InReadingOrder(b, blockOf).Chunk(MostTogether)).Select(b => b.ToList()).ToList();
+    }
+
+    /// <summary>Row by row. Text on one row can differ by a few pixels in height, so sorting by position alone would shuffle it.</summary>
+    public static List<T> InReadingOrder<T>(IEnumerable<T> items, Func<T, TextBlock> blockOf)
+    {
+        var rows = new List<List<T>>();
+        foreach (var item in items.OrderBy(i => blockOf(i).Box.Y))
+        {
+            var box = blockOf(item).Box;
+            if (rows.Count > 0 && box.Y < blockOf(rows[^1][0]).Box.Y + blockOf(rows[^1][0]).LineHeight / 2) rows[^1].Add(item);
+            else rows.Add([item]);
+        }
+        return rows.SelectMany(r => r.OrderBy(i => blockOf(i).Box.X)).ToList();
+    }
+
+    static bool AreNeighbours(TextBlock a, TextBlock b)
+    {
+        int reach = Math.Min(a.LineHeight, b.LineHeight) * 4;
+        return IsLabel(a) && !ChangesScript(a.Text, b.Text)
+            && new Box(a.Box.X - reach, a.Box.Y - reach, a.Box.W + 2 * reach, a.Box.H + 2 * reach).Intersects(b.Box);
+    }
+
+    static bool IsLabel(TextBlock block)
+    {
+        var text = block.Text;
+        if (block.Lines > 1 || text.AsSpan().ContainsAny(".,;!?。、！？，；") && !text.EndsWith("...")) return false;
+        return IsUnspaced(text) ? text.Length <= 14 : text.Length <= 36 && text.Count(c => c == ' ') < 4;
+    }
+
     public static List<TextBlock> Group(IEnumerable<TextLine> lines)
     {
         var columns = new List<List<TextLine>>();
