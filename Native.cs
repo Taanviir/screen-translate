@@ -23,6 +23,7 @@ static partial class Native
     [LibraryImport("user32.dll")] private static partial int SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, uint flags);
     [LibraryImport("user32.dll")] private static partial int RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
     [LibraryImport("user32.dll")] private static partial int UnregisterHotKey(nint hwnd, int id);
+    [LibraryImport("user32.dll")] private static partial short GetAsyncKeyState(int key);
     [LibraryImport("gdi32.dll")] private static partial nint CreateCompatibleDC(nint dc);
     [LibraryImport("gdi32.dll")] private static partial int DeleteDC(nint dc);
     [LibraryImport("gdi32.dll")] private static partial nint CreateDIBSection(nint dc, ref BitmapInfo info, uint usage, out nint bits, nint section, uint offset);
@@ -96,6 +97,8 @@ static partial class Native
         var key = (uint)System.Windows.Input.KeyInterop.VirtualKeyFromKey(hotkey.Key);
         return RegisterHotKey(hwnd, id, (uint)hotkey.Modifiers | NoRepeat, key) != 0;
     }
+
+    public static bool IsDown(System.Windows.Input.Key key) => GetAsyncKeyState(System.Windows.Input.KeyInterop.VirtualKeyFromKey(key)) < 0;
 
     public static void Unregister(nint hwnd, int id) => UnregisterHotKey(hwnd, id);
 

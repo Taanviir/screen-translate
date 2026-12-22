@@ -7,7 +7,7 @@ namespace ScreenTranslate;
 
 public partial class App : Application
 {
-    const int ScreenId = 1, RegionId = 2, WmHotkey = 0x0312;
+    const int ScreenId = 1, RegionId = 2, CopyId = 3, PeekId = 4, WmHotkey = 0x0312;
     static readonly TimeSpan UnloadAfter = TimeSpan.FromMinutes(10);
 
     readonly Settings _settings = Settings.Load();
@@ -47,6 +47,11 @@ public partial class App : Application
         _tray.ContextMenuStrip = new Forms.ContextMenuStrip();
         _tray.ContextMenuStrip.Items.Add("Translate screen", null, (_, _) => ToggleScreen());
         _tray.ContextMenuStrip.Items.Add("Translate area…", null, (_, _) => ToggleRegion());
+        _tray.ContextMenuStrip.Items.Add(new Forms.ToolStripSeparator());
+        var from = (Forms.ToolStripMenuItem)_tray.ContextMenuStrip.Items.Add("Translate from");
+        var to = (Forms.ToolStripMenuItem)_tray.ContextMenuStrip.Items.Add("Translate to");
+        _tray.ContextMenuStrip.Opening += (_, _) => FillLanguages(from, to);
+        _tray.ContextMenuStrip.Items.Add(new Forms.ToolStripSeparator());
         _tray.ContextMenuStrip.Items.Add("Settings…", null, (_, _) => OpenSettings());
         _tray.ContextMenuStrip.Items.Add("Exit", null, (_, _) => Shutdown());
         _tray.DoubleClick += (_, _) => OpenSettings();
@@ -82,9 +87,66 @@ public partial class App : Application
         Native.Unregister(hwnd, ScreenId);
         Native.Unregister(hwnd, RegionId);
         var taken = new List<string>();
-        if (!Native.Register(hwnd, ScreenId, _settings.ScreenHotkey)) taken.Add(_settings.ScreenHotkey.ToString());
-        if (!Native.Register(hwnd, RegionId, _settings.RegionHotkey)) taken.Add(_settings.RegionHotkey.ToString());
-        return taken.Count == 0 ? null : $"{string.Join(" and ", taken)} is already used by another app. Choose a different shortcut.";
+        foreach (var (id, hotkey) in new[] { (ScreenId, _settings.ScreenHotkey), (RegionId, _settings.RegionHotkey), (CopyId, _settings.CopyHotkey), (PeekId, _settings.PeekHotkey) })
+            if (!Native.Register(hwnd, id, hotkey)) taken.Add(hotkey.ToString());
+        ReleaseSessionHotkeys();
+        return taken.Count == 0 ? null : $"{string.Join(" and ", taken)} is already in use. Choose a different shortcut.";
+    }
+
+    /// <summary>Copy and peek only do something while translating, so other apps keep those keys the rest of the time.</summary>
+    void ReleaseSessionHotkeys()
+    {
+        Native.Unregister(_messages!.Handle, CopyId);
+        Native.Unregister(_messages.Handle, PeekId);
+    }
+
+    void FillLanguages(Forms.ToolStripMenuItem from, Forms.ToolStripMenuItem to)
+    {
+        Fill(from, Languages.Readable, _settings.Source, l => SwitchLanguages(l?.Code, _settings.To));
+        from.DropDownItems.Insert(0, Entry(null, _settings.Source, l => SwitchLanguages(null, _settings.To)));
+        Fill(to, Languages.All, _settings.Target, l => SwitchLanguages(_settings.From, l!.Code));
+
+        void Fill(Forms.ToolStripMenuItem menu, Language[] all, Language? current, Action<Language?> pick)
+        {
+            menu.DropDownItems.Clear();
+            var recent = _settings.RecentLanguages.Select(Languages.Find).Where(all.Contains).ToList();
+            foreach (var language in recent) menu.DropDownItems.Add(Entry(language, current, pick));
+            if (recent.Count > 0) menu.DropDownItems.Add(new Forms.ToolStripSeparator());
+            foreach (var language in all.Except(recent)) menu.DropDownItems.Add(Entry(language, current, pick));
+        }
+
+        static Forms.ToolStripMenuItem Entry(Language? language, Language? current, Action<Language?> pick) =>
+            new(language?.Name ?? SettingsWindow.AnyLanguage, null, (_, _) => pick(language)) { Checked = language == current };
+    }
+
+    void SwitchLanguages(string? from, string to)
+    {
+        var running = _session;
+        StopSession();
+        _settings.SetLanguages(from, to);
+        _settings.Save();
+        _cache.Clear();
+        _window?.ShowLanguages();
+        if (running != null) Start(running.Area, running.Border);
+    }
+
+    void Copy()
+    {
+        if (_session?.TextToCopy() is not { Length: > 0 } text) return;
+        try
+        {
+            Forms.Clipboard.SetDataObject(text, copy: true, retryTimes: 5, retryDelay: 50);
+            _session.Notify("Copied");
+        }
+        catch (System.Runtime.InteropServices.ExternalException) { _session.Notify("Another app is using the clipboard. Try again."); }
+    }
+
+    async void Peek()
+    {
+        if (_session is not { } session) return;
+        session.Peek(true);
+        while (Native.IsDown(_settings.PeekHotkey.Key)) await Task.Delay(30);
+        session.Peek(false);
     }
 
     async Task DownloadAsync()
@@ -120,7 +182,9 @@ public partial class App : Application
         if (message != WmHotkey) return 0;
         handled = true;
         if (id == ScreenId) ToggleScreen();
-        else ToggleRegion();
+        else if (id == RegionId) ToggleRegion();
+        else if (id == CopyId) Copy();
+        else if (id == PeekId) Peek();
         return 0;
     }
 
@@ -143,6 +207,7 @@ public partial class App : Application
         if (_session == null) return false;
         _session.Stop();
         _session = null;
+        ReleaseSessionHotkeys();
         return true;
     }
 
@@ -155,6 +220,8 @@ public partial class App : Application
         }
         _idle.Stop();
         _translator ??= Translator.Create(_settings);
+        Native.Register(_messages!.Handle, CopyId, _settings.CopyHotkey);
+        Native.Register(_messages.Handle, PeekId, _settings.PeekHotkey);
         var session = _session = new LiveSession(area, border, _ocr, _translator, _settings, _cache);
         try { await session.RunAsync(); }
         catch (Exception e)
@@ -165,6 +232,7 @@ public partial class App : Application
         // A new session may have started while this one was winding down.
         if (_session != null && _session != session) return;
         _session = null;
+        ReleaseSessionHotkeys();
         _idle.Start();
     }
 

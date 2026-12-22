@@ -32,6 +32,9 @@ public sealed class LiveSession
 
     sealed record Job(List<Item> Items, CancellationTokenSource Cancel);
 
+    public Box Area => _area;
+    public bool Border => _border;
+
     readonly Box _area;
     readonly bool _border;
     readonly Ocr _ocr;
@@ -46,7 +49,7 @@ public sealed class LiveSession
     readonly List<Item> _items = [];
     readonly Dictionary<Box, History> _tiles = [];
     readonly Stopwatch _clock = Stopwatch.StartNew();
-    string? _status, _error;
+    string? _status, _error, _notice;
 
     public LiveSession(Box area, bool border, Ocr ocr, ITranslator translator, Settings settings, Dictionary<string, string> cache)
     {
@@ -60,6 +63,28 @@ public sealed class LiveSession
     {
         _stop.Cancel();
         _overlay.Hide();
+    }
+
+    /// <summary>Hides the translations while the original is wanted.</summary>
+    public void Peek(bool original) => _overlay.View.Visibility = original ? System.Windows.Visibility.Hidden : System.Windows.Visibility.Visible;
+
+    /// <summary>The translation under the mouse, or all of them from top to bottom when the mouse is not on one.</summary>
+    public string TextToCopy()
+    {
+        var (x, y) = Native.Cursor();
+        var shown = Layout.InReadingOrder(_items.Where(IsShown), i => i.Block);
+        var under = shown.Where(i => i.Block.Box.DistanceTo(x - _area.X, y - _area.Y) == 0).ToList();
+        return string.Join(Environment.NewLine, (under.Count > 0 ? under : shown).Select(i => i.Patch.Text));
+    }
+
+    public async void Notify(string notice)
+    {
+        _notice = notice;
+        Redraw();
+        await Task.Delay(1500);
+        if (_notice != notice) return;
+        _notice = null;
+        Redraw();
     }
 
     public async Task RunAsync()
@@ -291,7 +316,7 @@ public sealed class LiveSession
     void Redraw()
     {
         if (_stop.IsCancellationRequested) return;
-        _overlay.View.Show(_items.Where(IsShown).Select(i => i.Patch).ToList(), _status, _to.IsRightToLeft, _border);
+        _overlay.View.Show(_items.Where(IsShown).Select(i => i.Patch).ToList(), _notice ?? _status, _to.IsRightToLeft, _border);
     }
 
     static bool IsShown(Item i) => i.Patch.Text.Length > 0 && !i.Patch.Text.Equals(i.Block.Text, StringComparison.OrdinalIgnoreCase);

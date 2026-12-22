@@ -35,6 +35,9 @@ public sealed class Settings
     public Engine Engine { get; set; } = Engine.Local;
     public Hotkey ScreenHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.T);
     public Hotkey RegionHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.R);
+    public Hotkey CopyHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.C);
+    public Hotkey PeekHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.O);
+    public List<string> RecentLanguages { get; set; } = [];
     public string? DeepLKeyEncrypted { get; set; }
     public string? GoogleKeyEncrypted { get; set; }
 
@@ -42,6 +45,13 @@ public sealed class Settings
     [JsonIgnore] public string GoogleKey { get => Decrypt(GoogleKeyEncrypted); set => GoogleKeyEncrypted = Encrypt(value); }
     [JsonIgnore] public Language Target => Languages.Find(To) ?? Languages.Find("en")!;
     [JsonIgnore] public Language? Source => Languages.Find(From);
+
+    public void SetLanguages(string? from, string to)
+    {
+        const int MostRecent = 5;
+        (From, To) = (from, to);
+        RecentLanguages = new[] { to, from }.OfType<string>().Concat(RecentLanguages).Distinct().Take(MostRecent).ToList();
+    }
 
     public static Settings Load()
     {
