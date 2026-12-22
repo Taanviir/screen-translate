@@ -6,7 +6,12 @@ A Windows tray app that translates the text on your screen and draws the transla
 - `Ctrl+Alt+R` lets you drag out an area to translate. Esc cancels.
 - Press either one again to stop.
 
-You can click through the translations as if they weren't there. To change the languages, the translator or the shortcuts, double-click the tray icon.
+While it is translating:
+
+- `Ctrl+Alt+C` copies the translation under your mouse. If the mouse isn't on one, it copies all of them.
+- Hold `Ctrl+Alt+O` to see the original.
+
+You can click through the translations as if they weren't there. Right-click the tray icon to switch languages, which also works while translating. Double-click it to change the translator or the shortcuts.
 
 It needs Windows 10 version 2004 or later.
 
@@ -34,11 +39,12 @@ With DeepL or Google, the text on your screen leaves your PC. Windows encrypts t
 
 - It can read the languages under "Translate from". It can translate into more, such as Hebrew, Bengali and Khmer, because the OCR has no model for those scripts.
 - Pick the source language if you know it. A full page of Russian takes about 2 seconds to read that way, and 3 to 5 seconds with automatic detection.
-- On an Intel Core Ultra 7 255H, the local model took 5 to 6 seconds to translate a screen with 20 pieces of text. They appear one by one. After that, a changed line takes about half a second. The model loads in 3 to 4 seconds, but the very first load took 45.
-- Reading runs on the CPU. The app remembers lines it has read, so scrolling costs little: a 1200x800 window with a scrolling log used about 0.3 of a core. New text costs more, so translating an area is still lighter than the whole screen.
+- On an Intel Core Ultra 7 255H, the local model took 5 to 6 seconds to translate a screen with 20 pieces of text. The text nearest your mouse comes first. After that, a changed line takes about half a second. The model loads in 3 to 4 seconds, but the very first load took 45.
+- Reading runs on the CPU. The app remembers lines it has read, so scrolling costs little: a 1200x800 window with a scrolling log used 0.3 to 0.8 of a core, depending on what else was running. New text costs more, so translating an area is still lighter than the whole screen.
 - An area that keeps changing without needing translation is read less often. Foreign text that appears there can take up to 4 seconds longer to show.
-- Subtitles over moving video work, but they appear about a second late and the old line stays up until the next reading.
-- Single menu words are the weakest part. German "Drucken" came out spelled phonetically in Arabic and Japanese.
+- Subtitles over moving video appear about half a second late, plus the time to translate them.
+- Menu items and buttons near each other are translated together, because a word like "Beenden" means little alone. A single word with nothing beside it can still come out wrong.
+- The app uses about 300 to 500 MB of memory while reading. The local model takes another 2.7 GB until it unloads.
 - Text already in your target language stays as it is.
 - Protected video and some exclusive fullscreen games capture as black, so there is nothing to read.
 - Screenshots and screen sharing don't show the translations, because the app hides its overlay from every capture, including its own.
@@ -49,7 +55,7 @@ With DeepL or Google, the text on your screen leaves your PC. Windows encrypts t
 2. `Ocr.cs` reads those tiles with PP-OCR models on the CPU.
 3. `Layout.cs` joins wrapped lines into paragraphs and keeps menu items apart.
 4. `LanguageFilter.cs` drops text that is already in the target language.
-5. `Translators.cs` translates each block. The local model runs in a private llama.cpp server that stops 10 minutes after the last use.
+5. `Translators.cs` translates each paragraph on its own and each group of menu items as one list. The local model runs in a private llama.cpp server that stops 10 minutes after the last use.
 6. `Overlay.cs` draws each translation in the colours of the text it covers.
 
 To test without the overlay, run it on a picture. It writes the picture and a log with timings:
@@ -59,3 +65,10 @@ ScreenTranslate.exe --image in.png --out out.png --from ja --to en
 ```
 
 Errors go to `%LOCALAPPDATA%\ScreenTranslate\errors.log`. The log never contains text from your screen.
+
+## License
+
+The code is [MIT](LICENSE). The other parts keep their own licenses:
+
+- The DLLs in `vcruntime` are Microsoft's Visual C++ runtime, under Microsoft's terms. They ship with the app so nobody has to install it.
+- The app downloads [Hy-MT3](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF), the PP-OCR models from [RapidOCR](https://github.com/RapidAI/RapidOCR) and [llama.cpp](https://github.com/ggml-org/llama.cpp) on first start. They aren't in this repo.
