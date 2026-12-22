@@ -80,7 +80,8 @@ static partial class Native
     {
         const nint TopMost = -1;
         const uint NoActivate = 0x10;
-        SetWindowPos(hwnd, TopMost, area.X, area.Y, area.W, area.H, activate ? 0 : NoActivate);
+        // Moving to a monitor with another scale makes Windows resize the window, so the second call puts the size right.
+        for (int i = 0; i < 2; i++) SetWindowPos(hwnd, TopMost, area.X, area.Y, area.W, area.H, activate ? 0 : NoActivate);
     }
 
     public static bool Register(nint hwnd, int id, Hotkey hotkey)
