@@ -50,6 +50,7 @@ public sealed class LiveSession
     readonly Dictionary<Box, History> _tiles = [];
     readonly Stopwatch _clock = Stopwatch.StartNew();
     string? _status, _error, _notice;
+    TaskCompletionSource? _paused;
 
     public LiveSession(Box area, bool border, Ocr ocr, ITranslator translator, Settings settings, Dictionary<string, string> cache)
     {
@@ -63,6 +64,17 @@ public sealed class LiveSession
     {
         _stop.Cancel();
         _overlay.Hide();
+    }
+
+    public bool IsPaused => _paused != null;
+
+    /// <summary>Leaves the translations where they are and stops looking at the screen.</summary>
+    public void TogglePause()
+    {
+        var paused = _paused;
+        _paused = paused == null ? new TaskCompletionSource() : null;
+        paused?.SetResult();
+        Notify(IsPaused ? "Paused" : "Translating again");
     }
 
     /// <summary>Hides the translations while the original is wanted.</summary>
@@ -115,6 +127,7 @@ public sealed class LiveSession
         while (true)
         {
             await Task.Delay(Poll, ct);
+            if (_paused != null) await _paused.Task.WaitAsync(ct);
             var frame = await Task.Run(() => Native.Capture(_area), ct);
             var before = previous;
             var changed = await Task.Run(() => frame.ChangedTiles(before), ct);

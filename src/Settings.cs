@@ -37,6 +37,9 @@ public sealed class Settings
     public Hotkey RegionHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.R);
     public Hotkey CopyHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.C);
     public Hotkey PeekHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.O);
+    public Hotkey LastAreaHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift, Key.R);
+    public Hotkey PauseHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.P);
+    public Box? LastArea { get; set; }
     public List<string> RecentLanguages { get; set; } = [];
     public string? DeepLKeyEncrypted { get; set; }
     public string? GoogleKeyEncrypted { get; set; }
