@@ -60,6 +60,7 @@ public partial class App : Application
         var problem = Apply();
         if (problem != null || !e.Args.Contains("--background") || Assets.MissingBytes(_settings.Engine) > 0) OpenSettings();
         if (problem != null) _window?.Say(problem);
+        _ = Dispatcher.InvokeAsync(() => TrayMenu.Prepare(BuildMenu()), DispatcherPriority.ApplicationIdle);
     }
 
     protected override void OnExit(ExitEventArgs e)
