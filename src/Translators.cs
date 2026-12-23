@@ -35,7 +35,7 @@ public static class Translator
             {
                 400 or 401 or 403 => $"{service} rejected the request. Check the API key in Settings.",
                 429 => $"{service} is rate limiting. Wait a moment.",
-                456 => $"The {service} quota is used up for this month.",
+                456 => $"The {service} quota is used up.",
                 var code => $"{service} returned error {code}.",
             });
         return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
