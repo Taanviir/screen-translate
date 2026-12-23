@@ -19,7 +19,7 @@ public partial class SettingsWindow : Window
     public SettingsWindow(Settings settings, Func<string?> apply)
     {
         (_settings, _apply) = (settings, apply);
-        (_deepLKey, _googleKey, _shown) = (settings.DeepLKey, settings.GoogleKey, settings.Engine);
+        (_deepLKey, _googleKey) = (settings.DeepLKey, settings.GoogleKey);
         InitializeComponent();
         From.ItemsSource = new object[] { AnyLanguage }.Concat(Languages.Readable).ToArray();
         To.ItemsSource = Languages.All;
@@ -34,7 +34,6 @@ public partial class SettingsWindow : Window
         using var run = Registry.CurrentUser.OpenSubKey(RunKey);
         Startup.IsChecked = run?.GetValue(RunName) != null;
         Service.SelectedIndex = (int)settings.Engine;
-        ShowKey();
     }
 
     public void ShowLanguages()
