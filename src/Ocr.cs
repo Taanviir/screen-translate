@@ -64,7 +64,7 @@ public sealed partial class Ocr
         _cancel = ct;
         ct.ThrowIfCancellationRequested();
         var read = ReadLines(boxes.Select(b => frame.Crop(b)).ToArray(), packs);
-        return boxes.Zip(read, (box, r) => new TextLine(LongVowel().Replace(r.Text.Trim(), "ー"), box, r.Confidence))
+        return boxes.Zip(read, (box, r) => new TextLine(Monday().Replace(LongVowel().Replace(r.Text.Trim(), "ー"), "一"), box, r.Confidence))
             .Where(l => l.Text.Length > 0 && l.Confidence >= TextThreshold).ToList();
     }
 
@@ -197,6 +197,10 @@ public sealed partial class Ocr
     /// <summary>The models often read the Japanese long vowel mark as a hyphen.</summary>
     [GeneratedRegex(@"(?<=[\u30A1-\u30FA])[-－—]")]
     private static partial Regex LongVowel();
+
+    /// <summary>In the Chinese word for Monday, they read the character for one as a dash.</summary>
+    [GeneratedRegex(@"(?<=星期|礼拜|周)[-－—]")]
+    private static partial Regex Monday();
 
     static int Letters(string text) => text.Count(char.IsLetterOrDigit);
     static bool IsGreekOrCyrillic(char c) => c is >= '\u0370' and <= '\u052F';
@@ -353,7 +357,7 @@ public sealed partial class Ocr
             var box = new Box(x0, y0, Math.Min(bw, frame.W - x0), Math.Min(bh, frame.H - y0));
             if (box.W > 0 && box.H > 0) boxes.Add(box.Grow(grow, frame.W, frame.H));
         }
-        return boxes;
+        return boxes.AsParallel().AsOrdered().SelectMany(b => Words.SplitAtWideGaps(frame, b)).ToList();
     }
 
     static Frame LineImage(Frame crop)

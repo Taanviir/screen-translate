@@ -6,7 +6,9 @@ using System.Windows.Media.Animation;
 namespace ScreenTranslate;
 
 /// <summary>A translated patch in capture coordinates, coloured like the text it covers.</summary>
-public sealed record Patch(string Text, Box Box, Box Room, int LineHeight, int Lines, Color Background, Color Foreground, Anchor Anchor);
+/// <param name="Room">Where the translation can go inside the card it is on.</param>
+/// <param name="Spill">Where it can go when that is too small.</param>
+public sealed record Patch(string Text, Box Box, Box Room, Box Spill, int LineHeight, int Lines, Color Background, Color Foreground, Anchor Anchor);
 
 /// <param name="Busy">Whether to show that work is going on.</param>
 public sealed record Note(string Text, bool Busy);
@@ -15,7 +17,6 @@ public sealed record Note(string Text, bool Busy);
 public sealed class PatchView : FrameworkElement
 {
     static readonly Typeface Font = new("Segoe UI, Yu Gothic UI, Microsoft YaHei UI, Malgun Gothic, Nirmala UI, Leelawadee UI");
-    const double MinimumSize = 9;
     static readonly Color Accent = Color.FromRgb(0x3B, 0x82, 0xF6);
     static readonly RotateTransform Spin = Spinning();
 
@@ -59,48 +60,14 @@ public sealed class PatchView : FrameworkElement
         dc.PushTransform(new ScaleTransform(1 / dpi.DpiScaleX, 1 / dpi.DpiScaleY));
         dc.PushTransform(new TranslateTransform(Area.X, Area.Y));
         foreach (var box in _waiting) dc.DrawRoundedRectangle(_pulse, null, new Rect(box.X, box.Y, box.W, box.H), 3, 3);
-        foreach (var patch in _patches) Draw(dc, patch);
+        foreach (var (patch, area, text, at) in PatchLayout.Arrange(_patches, dpi.DpiScaleY, _rightToLeft, Format))
+        {
+            dc.DrawRoundedRectangle(new SolidColorBrush(patch.Background), null, area, 3, 3);
+            dc.DrawText(text, at);
+        }
         dc.Pop();
         if (_note != null) DrawNote(dc, _note, ActualWidth * dpi.DpiScaleX, ActualHeight * dpi.DpiScaleY, dpi.DpiScaleY);
         dc.Pop();
-    }
-
-    void Draw(DrawingContext dc, Patch p)
-    {
-        var text = Fit(p);
-        double textWidth = Math.Min(text.Width, text.MaxTextWidth);
-        double areaWidth = Math.Max(p.Box.W, textWidth + 4);
-        double left = p.Anchor switch
-        {
-            Anchor.Left => p.Box.X,
-            Anchor.Right => p.Box.Right - areaWidth,
-            _ => Math.Clamp(p.Box.X + (p.Box.W - areaWidth) / 2, p.Room.X, Math.Max(p.Room.X, p.Room.Right - areaWidth)),
-        };
-        var area = new Rect(left, p.Box.Y, areaWidth, Math.Max(p.Box.H, text.Height));
-        dc.DrawRoundedRectangle(new SolidColorBrush(p.Background), null, area, 3, 3);
-        double x = p.Anchor == Anchor.Centre ? area.X + (area.Width - text.MaxTextWidth) / 2
-            : _rightToLeft ? area.Right - 2 - text.MaxTextWidth
-            : p.Anchor == Anchor.Right ? area.Right - 2 - textWidth : area.X + 2;
-        dc.DrawText(text, new Point(x, area.Y + (area.Height - text.Height) / 2));
-    }
-
-    /// <summary>Starts at the size of the original text, then uses free space beside it, and only then shrinks.</summary>
-    FormattedText Fit(Patch p)
-    {
-        double size = Math.Max(MinimumSize, p.LineHeight * 0.68);
-        while (true)
-        {
-            var text = Format(p.Text, size, new SolidColorBrush(p.Foreground));
-            if (p.Anchor == Anchor.Centre) text.TextAlignment = TextAlignment.Center;
-            if (Fits(p.Box) || Fits(p.Room) || size <= MinimumSize) return text;
-            size = Math.Max(MinimumSize, size * 0.92);
-
-            bool Fits(Box box)
-            {
-                text.MaxTextWidth = Math.Max(20, box.W - 4);
-                return text.MinWidth <= text.MaxTextWidth && text.Height <= Math.Max(box.H, size * 1.5);
-            }
-        }
     }
 
     /// <summary>Beside the area where there is room, so it covers no text. The size follows the scale of the screen.</summary>

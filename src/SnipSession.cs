@@ -12,7 +12,7 @@ public sealed class SnipSession
     sealed class Item(TextBlock block)
     {
         public readonly TextBlock Block = block;
-        public Patch Patch = new("", block.Box, block.Box, block.LineHeight, block.Lines, default, default, Anchor.Left);
+        public Patch Patch = new("", block.Box, block.Box, block.Box, block.LineHeight, block.Lines, default, default, Anchor.Left);
         public bool Translated;
     }
 
@@ -30,7 +30,7 @@ public sealed class SnipSession
     readonly CancellationTokenSource _stop = new();
     readonly List<Item> _items = [];
     int _running;
-    List<Box> _unread = [];
+    List<Box> _lines = [], _unread = [];
     Note? _status;
     string? _error, _notice, _problem;
     bool _isReading = true;
@@ -106,7 +106,8 @@ public sealed class SnipSession
 
     async Task ReadAsync(Task ready)
     {
-        _unread = await _early.LinesAsync(_area, _stop.Token);
+        _lines = await _early.LinesAsync(_area, _stop.Token);
+        _unread = [.. _lines];
         Redraw();
         await foreach (var read in _early.ReadAsync(_area, _stop.Token))
         {
@@ -128,22 +129,20 @@ public sealed class SnipSession
         _ = StartWaitingAsync(ready);
 
         // The translator already has the text while this works out how to draw it.
-        var taken = _items.Select(i => i.Block.Box).Concat(_unread).ToList();
-        Parallel.ForEach(added, item =>
-        {
-            var (back, fore) = Patches.ColoursOf(_picture, item.Block.Box);
-            var (room, anchor) = Patches.RoomFor(_picture, item.Block, taken, back);
-            item.Patch = item.Patch with { Room = room, Background = back, Foreground = fore, Anchor = anchor };
-        });
+        Parallel.ForEach(added, item => item.Patch = Patches.Of(item.Patch.Text, _picture, item.Block, _lines));
         UpdateStatus(ready);
     }
 
     bool ShowKnown(Item item)
     {
         if (_memory.Find(_scope, item.Block.Text) is not { } text) return false;
-        item.Patch = item.Patch with { Text = text };
+        item.Patch = item.Patch with { Text = Tidy(item.Block.Text, text) };
         return item.Translated = true;
     }
+
+    /// <summary>Chinese and Arabic have no capitals, so the services often return a label such as "send" without one.</summary>
+    static string Tidy(string original, string text) =>
+        text.Length > 0 && !original.Any(c => char.IsUpper(c) || char.IsLower(c)) ? char.ToUpper(text[0]) + text[1..] : text;
 
     /// <summary>Fills the translator's free places, starting with the text nearest the mouse.</summary>
     async Task StartWaitingAsync(Task ready)
@@ -180,7 +179,7 @@ public sealed class SnipSession
             foreach (var (original, text) in translated) _memory.Keep(_scope, original, text, lasting: _translator.Problem == null);
             foreach (var item in items)
             {
-                item.Patch = item.Patch with { Text = translated[item.Block.Text] };
+                item.Patch = item.Patch with { Text = Tidy(item.Block.Text, translated[item.Block.Text]) };
                 item.Translated = true;
             }
             _error = null;

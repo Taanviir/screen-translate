@@ -58,12 +58,7 @@ static class ImageCommand
             }
             for (int i = 0; i < blocks.Count; i++) log.AppendLine($"  [{blocks[i].Lines}] {blocks[i].Text} => {texts[i]}");
 
-            var patches = blocks.Select((b, i) =>
-            {
-                var (back, fore) = Patches.ColoursOf(frame, b.Box);
-                var (room, anchor) = Patches.RoomFor(frame, b, blocks.Select(o => o.Box), back);
-                return new Patch(texts[i], b.Box, room, b.LineHeight, b.Lines, back, fore, anchor);
-            }).ToList();
+            var patches = blocks.Select((b, i) => Patches.Of(texts[i], frame, b, lines.Select(l => l.Box))).ToList();
             Render(picture, patches, to.IsRightToLeft, output);
             return 0;
         }

@@ -83,7 +83,7 @@ The app remembers translations, so text it has seen before shows at once and isn
 4. `Layout.cs` joins wrapped lines into paragraphs and keeps menu and list items apart.
 5. `LanguageFilter.cs` drops text that is already in the target language. `MixedText.cs` keeps English text with Chinese or Arabic words in it.
 6. `Translators.cs` translates each paragraph on its own and each group of menu items as one list. The cloud services get a whole page at once, because many small requests are slower and hit their limits. The local model runs in a private llama.cpp server that stops 10 minutes after the last use.
-7. `Patches.cs` finds the colours of the text and how much room its card or button has, and `Overlay.cs` draws the translation there.
+7. `Patches.cs` finds the colours of the text and how much room its card or button has. `PatchLayout.cs` gives lists, columns and menus one text size, and `Overlay.cs` draws the translations.
 
 To test without a snip, run it on a picture. It writes the picture and a log with timings:
 
