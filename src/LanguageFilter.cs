@@ -9,6 +9,18 @@ public sealed class LanguageFilter
     readonly LanguageDetector? _detector;
     readonly Lingua.Language? _target;
 
+    static readonly Lock Building = new();
+    static (string Languages, LanguageFilter Filter)? _last;
+
+    /// <summary>The same one again while the languages stay the same, because building it is slow.</summary>
+    public static LanguageFilter For(Settings settings)
+    {
+        var languages = string.Join(',', settings.PossibleSources.Select(l => l.Code)) + ">" + settings.Target.Code;
+        using var _ = Building.EnterScope();
+        if (_last?.Languages != languages) _last = (languages, new LanguageFilter(settings.PossibleSources, settings.Target));
+        return _last.Value.Filter;
+    }
+
     /// <param name="from">The languages the text can be in.</param>
     public LanguageFilter(IEnumerable<Language> from, Language to)
     {

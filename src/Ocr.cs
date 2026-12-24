@@ -12,7 +12,8 @@ public sealed record TextLine(string Text, Box Box, float Confidence);
 public sealed partial class Ocr
 {
     const float PixelThreshold = 0.3f, BoxThreshold = 0.5f, UnclipRatio = 1.6f, TextThreshold = 0.6f, SureThreshold = 0.9f;
-    const int RecHeight = 48, BatchSize = 8, MinBatchWidth = 320, MaxLineWidth = 2400, ScriptSamples = 8, MostRemembered = 4000;
+    /// <remarks>With batches narrower than 240 the Arabic model starts to confuse letters.</remarks>
+    const int RecHeight = 48, BatchSize = 8, BatchesAtOnce = 4, MinBatchWidth = 240, StartWidth = 320, MaxLineWidth = 2400, ScriptSamples = 8, MostRemembered = 4000;
 
     /// <summary>One thread pool for all models. With a pool each, the idle ones spin and starve the one that is working.</summary>
     static Ocr()
@@ -45,14 +46,23 @@ public sealed partial class Ocr
     readonly Lock _reading = new();
     CancellationToken _cancel;
 
+    /// <summary>Loads what the first reading needs, which would otherwise take a second or more.</summary>
+    public void WarmUp(string[]? packs)
+    {
+        var blank = new Frame(new byte[MinBatchWidth * RecHeight * 4], MinBatchWidth, RecHeight);
+        Find(blank);
+        foreach (var pack in packs ?? [Languages.Main]) _recognizers.GetOrAdd(pack, p => new(() => new Recognizer(p))).Value.Read([blank], default);
+    }
+
     /// <param name="packs">The recognizers to choose from for each line, or null for all of them.</param>
-    public List<TextLine> Read(Frame frame, string[]? packs, CancellationToken ct = default)
+    public List<TextLine> Read(Frame frame, string[]? packs, CancellationToken ct = default) => Read(frame, Find(frame), packs, ct);
+
+    public List<TextLine> Read(Frame frame, IReadOnlyList<Box> boxes, string[]? packs, CancellationToken ct = default)
     {
         // A stopped session can still be reading when the next one starts.
         using var _ = _reading.EnterScope();
         _cancel = ct;
         ct.ThrowIfCancellationRequested();
-        var boxes = Detect(frame);
         var read = ReadLines(boxes.Select(b => frame.Crop(b)).ToArray(), packs);
         return boxes.Zip(read, (box, r) => new TextLine(LongVowel().Replace(r.Text.Trim(), "ー"), box, r.Confidence))
             .Where(l => l.Text.Length > 0 && l.Confidence >= TextThreshold).ToList();
@@ -81,8 +91,8 @@ public sealed partial class Ocr
     /// <param name="final">Set to false for lines that a script not tried yet might still read better.</param>
     (string Text, float Confidence)[] ReadAnyScript(Frame[] crops, string[]? allowed, bool[] final)
     {
-        int StartWidth(Frame c) => Math.Min(c.W, c.H * MinBatchWidth / RecHeight);
-        var starts = crops.Select(c => c.Crop(new Box(0, 0, StartWidth(c), c.H))).ToArray();
+        int WidthOfStart(Frame c) => Math.Min(c.W, c.H * StartWidth / RecHeight);
+        var starts = crops.Select(c => c.Crop(new Box(0, 0, WidthOfStart(c), c.H))).ToArray();
         var (read, packs) = ChooseScripts(starts, allowed, final);
         ReadWhole(Enumerable.Range(0, crops.Length).Where(i => starts[i].W < crops[i].W));
 
@@ -90,7 +100,7 @@ public sealed partial class Ocr
         // An Arabic line can have a number or a Latin name at its left end, and only its right end shows the script.
         var hidden = Enumerable.Range(0, crops.Length).Where(i => packs[i] == Languages.Main && starts[i].W < crops[i].W
             && IsUnsure(read[i], crops[i], packs[i]) && read[i].Text.Count(c => c >= '\u3040') < 3).ToArray();
-        var ends = Recognize(Languages.Arabic, hidden.Select(i => crops[i]).Select(c => c.Crop(new Box(c.W - StartWidth(c), 0, StartWidth(c), c.H))).ToArray());
+        var ends = Recognize(Languages.Arabic, hidden.Select(i => crops[i]).Select(c => c.Crop(new Box(c.W - WidthOfStart(c), 0, WidthOfStart(c), c.H))).ToArray());
         var arabic = hidden.Where((_, h) => IsArabic(ends[h])).ToArray();
         foreach (int i in arabic) packs[i] = Languages.Arabic;
         ReadWhole(arabic);
@@ -296,7 +306,8 @@ public sealed partial class Ocr
 
     static readonly double[] NumberWidths = [1.15, 1.3, 1.6];
 
-    List<Box> Detect(Frame frame)
+    /// <summary>Where the lines of text are.</summary>
+    public List<Box> Find(Frame frame)
     {
         int w = (frame.W + 31) / 32 * 32, h = (frame.H + 31) / 32 * 32;
         var input = new DenseTensor<float>([1, 3, h, w]);
@@ -374,9 +385,8 @@ public sealed partial class Ocr
         {
             var result = new (string, float)[crops.Length];
             var byWidth = Enumerable.Range(0, crops.Length).OrderBy(i => ScaledWidth(crops[i], stretch)).ToArray();
-            foreach (var batch in byWidth.Chunk(BatchSize))
+            Parallel.ForEach(byWidth.Chunk(BatchSize), new ParallelOptions { MaxDegreeOfParallelism = BatchesAtOnce, CancellationToken = ct }, batch =>
             {
-                ct.ThrowIfCancellationRequested();
                 int width = Math.Max(MinBatchWidth, ScaledWidth(crops[batch[^1]], stretch));
                 var input = new DenseTensor<float>([batch.Length, 3, RecHeight, width]);
                 for (int b = 0; b < batch.Length; b++)
@@ -384,7 +394,7 @@ public sealed partial class Ocr
                 using var output = Run(_session, input);
                 var scores = (DenseTensor<float>)output[0].AsTensor<float>();
                 for (int b = 0; b < batch.Length; b++) result[batch[b]] = Decode(scores, b);
-            }
+            });
             return result;
         }
 

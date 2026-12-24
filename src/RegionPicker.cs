@@ -1,98 +1,199 @@
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shapes;
+using System.Windows.Media.Imaging;
 
 namespace ScreenTranslate;
 
-/// <summary>Dims one monitor, live or as a still picture, and lets the user drag out the area to translate.</summary>
-public sealed class RegionPicker : Window
+/// <summary>
+/// Dims one monitor and lets the user drag out the area to translate, or click a window to take all of it.
+/// Over a frozen screen it stays open afterwards, and the translation appears in it.
+/// </summary>
+public sealed class RegionPicker : Window, IOverlay
 {
-    const int SmallestSide = 24;
-    readonly Box _monitor;
-    readonly Canvas _canvas = new();
-    readonly Rectangle _selection = new() { Stroke = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6)), StrokeThickness = 2 };
-    readonly Path _shade = new() { Fill = new SolidColorBrush(Color.FromArgb(0x66, 0, 0, 0)) };
-    Point? _start;
-    Box? _result;
+    const int SmallestSide = 24, ClickWithin = 8;
+    static readonly Brush Shade = Frozen(new SolidColorBrush(Color.FromArgb(0x66, 0, 0, 0)));
+    static readonly Pen Outline = new(Frozen(new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6))), 2);
 
-    RegionPicker(Box monitor, Frame? still)
+    readonly Box _monitor;
+    readonly bool _still;
+    readonly Box[] _windows;
+    readonly DimmedPicture _picture;
+    readonly TaskCompletionSource<Box?> _choice = new();
+    Point? _start;
+    Box _hovered, _marked;
+    bool _isRehearsal;
+
+    public PatchView View { get; } = new();
+
+    /// <summary>The area as it stands, relative to the monitor: the window under the mouse, then what is drawn.</summary>
+    public event Action<Box>? Drawing;
+
+    /// <param name="windows">From front to back.</param>
+    public RegionPicker(Box monitor, IEnumerable<AppWindow> windows, Frame? still = null)
     {
-        _monitor = monitor;
+        (_monitor, _still) = (monitor, still != null);
+        _windows = windows.Where(w => w.Box.Intersects(monitor)).Select(w => w.Box.Intersect(monitor).Offset(-monitor.X, -monitor.Y)).Where(IsLargeEnough).ToArray();
         Title = "Choose an area to translate";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
-        AllowsTransparency = true;
-        // Windows passes clicks through fully transparent pixels.
-        Background = still != null ? OverlayWindow.PictureOf(still) : new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
-        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
-        _canvas.Children.Add(_shade);
-        SizeChanged += (_, _) => Shade(Rect.Empty);
+        // Windows draws transparent windows on the CPU, which makes dragging on a large monitor slow. A frozen picture has nothing to show through.
+        AllowsTransparency = !_still;
+        Background = _still ? Brushes.Black : Brushes.Transparent;
         ShowInTaskbar = false;
         Topmost = true;
         Cursor = Cursors.Cross;
-        Content = _canvas;
+        _picture = new DimmedPicture(still);
+        Content = new System.Windows.Controls.Grid { Children = { _picture, View } };
     }
 
-    public static Box? Pick(Box monitor, Frame? still = null)
+    /// <summary>Shows the window and waits for the area, in screen coordinates. Null when the user gave up.</summary>
+    public Task<Box?> PickAsync()
     {
-        var picker = new RegionPicker(monitor, still);
-        picker.ShowDialog();
-        return picker._result;
+        Show();
+        return _choice.Task;
+    }
+
+    /// <summary>Opens and closes one out of sight, because the first window takes much longer than the next ones.</summary>
+    public static void Prepare()
+    {
+        var picker = new RegionPicker(new Box(-32000, -32000, 64, 64), [], new Frame(new byte[64 * 64 * 4], 64, 64)) { ShowActivated = false, _isRehearsal = true };
+        picker.ContentRendered += (_, _) => picker.Close();
+        picker.Show();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        Native.Place(new WindowInteropHelper(this).Handle, _monitor, activate: true);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        // Until the picture is drawn the window is black, which would flash.
+        if (_still) Native.Cloak(hwnd, true);
+        Native.Place(hwnd, _monitor, activate: !_isRehearsal);
     }
 
     protected override void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
+        if (_isRehearsal) return;
+        if (_still) Native.Cloak(new WindowInteropHelper(this).Handle, false);
         Activate();
+        var (x, y) = Native.Cursor();
+        Hover(x - _monitor.X, y - _monitor.Y);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        _choice.TrySetResult(null);
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) Close();
+        if (e.Key == Key.Escape && !_choice.Task.IsCompleted) Close();
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
+        if (_choice.Task.IsCompleted) return;
         _start = e.GetPosition(this);
-        _canvas.Children.Add(_selection);
         CaptureMouse();
-        Resize(_start.Value);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        if (_start != null) Resize(e.GetPosition(this));
+        if (_choice.Task.IsCompleted) return;
+        var at = e.GetPosition(this);
+        var here = InPixels(new Rect(at, at));
+        if (_start is { } start && InPixels(new Rect(start, at)) is var drawn && IsDrag(drawn)) Mark(Usable(drawn));
+        else Hover(here.X, here.Y);
+    }
+
+    /// <summary>Until something is drawn, a click takes the window under the mouse, or the whole monitor beside them all.</summary>
+    void Hover(int x, int y)
+    {
+        var window = _windows.Append(new Box(0, 0, _monitor.W, _monitor.H)).FirstOrDefault(w => w.DistanceTo(x, y) == 0);
+        if (window == default) return;
+        _hovered = window;
+        Mark(window);
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         if (_start is not { } start) return;
+        var drawn = InPixels(new Rect(start, e.GetPosition(this)));
+        _start = null;
         ReleaseMouseCapture();
-        var drawn = new Rect(start, e.GetPosition(this));
-        var dpi = VisualTreeHelper.GetDpi(this);
-        int x = Math.Max(0, (int)(drawn.X * dpi.DpiScaleX)), y = Math.Max(0, (int)(drawn.Y * dpi.DpiScaleY));
-        int w = Math.Min(_monitor.W - x, (int)(drawn.Width * dpi.DpiScaleX)), h = Math.Min(_monitor.H - y, (int)(drawn.Height * dpi.DpiScaleY));
-        if (w >= SmallestSide && h >= SmallestSide) _result = new Box(_monitor.X + x, _monitor.Y + y, w, h);
-        Close();
+        Choose(IsDrag(drawn) ? Usable(drawn) : _hovered);
     }
 
-    void Resize(Point to)
+    void Choose(Box drawn)
     {
-        var area = new Rect(_start!.Value, to);
-        Canvas.SetLeft(_selection, area.X);
-        Canvas.SetTop(_selection, area.Y);
-        (_selection.Width, _selection.Height) = (area.Width, area.Height);
-        Shade(area);
+        Mark(drawn);
+        View.Area = drawn;
+        Cursor = Cursors.Arrow;
+        _choice.SetResult(drawn.Offset(_monitor.X, _monitor.Y));
+        if (!_still) Close();
     }
 
-    void Shade(Rect except) => _shade.Data = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(RenderSize)), new RectangleGeometry(except));
+    void Mark(Box area)
+    {
+        if (area == _marked) return;
+        _marked = area;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        _picture.Bright = new Rect(area.X / dpi.DpiScaleX, area.Y / dpi.DpiScaleY, area.W / dpi.DpiScaleX, area.H / dpi.DpiScaleY);
+        Drawing?.Invoke(area);
+    }
+
+    Box InPixels(Rect area)
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        int x = Math.Max(0, (int)(area.X * dpi.DpiScaleX)), y = Math.Max(0, (int)(area.Y * dpi.DpiScaleY));
+        return new Box(x, y, Math.Min(_monitor.W - x, (int)(area.Width * dpi.DpiScaleX)), Math.Min(_monitor.H - y, (int)(area.Height * dpi.DpiScaleY)));
+    }
+
+    static bool IsDrag(Box area) => area.W >= ClickWithin || area.H >= ClickWithin;
+
+    /// <summary>A line of text is easy to draw too thin.</summary>
+    Box Usable(Box drawn)
+    {
+        int w = Math.Max(SmallestSide, drawn.W), h = Math.Max(SmallestSide, drawn.H);
+        return new Box(Math.Min(drawn.X, _monitor.W - w), Math.Min(drawn.Y, _monitor.H - h), w, h);
+    }
+
+    static bool IsLargeEnough(Box area) => area.W >= SmallestSide && area.H >= SmallestSide;
+
+    static T Frozen<T>(T value) where T : Freezable
+    {
+        value.Freeze();
+        return value;
+    }
+
+    /// <summary>The frozen screen, dark everywhere but in the chosen area.</summary>
+    sealed class DimmedPicture(Frame? still) : FrameworkElement
+    {
+        readonly BitmapSource? _picture = still == null ? null
+            : Frozen(BitmapSource.Create(still.W, still.H, 96, 96, PixelFormats.Bgr32, null, still.Pixels, still.W * 4));
+        Rect _bright = Rect.Empty;
+
+        public Rect Bright
+        {
+            set
+            {
+                _bright = value;
+                InvalidateVisual();
+            }
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            var all = new Rect(RenderSize);
+            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
+            // Windows passes clicks through fully transparent pixels, so even the bright part needs a trace of colour.
+            if (_picture == null) dc.DrawRectangle(Frozen(new SolidColorBrush(Color.FromArgb(1, 0, 0, 0))), null, all);
+            else dc.DrawImage(_picture, all);
+            dc.DrawGeometry(Shade, null, new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(all), new RectangleGeometry(_bright)));
+            if (!_bright.IsEmpty) dc.DrawRectangle(null, Outline, _bright);
+        }
+    }
 }

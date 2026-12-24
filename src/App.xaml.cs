@@ -13,7 +13,7 @@ public partial class App : Application
 
     readonly Settings _settings = Settings.Load();
     readonly Ocr _ocr = new();
-    readonly Dictionary<string, string> _cache = [];
+    readonly TranslationMemory _memory = new();
     readonly Forms.NotifyIcon _tray = new() { Text = "Screen Translate" };
     readonly DispatcherTimer _idle = new() { Interval = UnloadAfter };
     System.Drawing.Icon? _idleIcon, _activeIcon, _pausedIcon;
@@ -60,13 +60,14 @@ public partial class App : Application
         var problem = Apply();
         if (problem != null || !e.Args.Contains("--background") || Assets.MissingBytes(_settings.Engine) > 0) OpenSettings();
         if (problem != null) _window?.Say(problem);
-        _ = Dispatcher.InvokeAsync(() => TrayMenu.Prepare(BuildMenu()), DispatcherPriority.ApplicationIdle);
+        _ = Dispatcher.InvokeAsync(() => { TrayMenu.Prepare(BuildMenu()); RegionPicker.Prepare(); }, DispatcherPriority.ApplicationIdle);
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
         _tray.Dispose();
         _session?.Stop();
+        _memory.SaveAsync().Wait(TimeSpan.FromSeconds(2));
         _translator?.Dispose();
         _messages?.Dispose();
         base.OnExit(e);
@@ -76,9 +77,10 @@ public partial class App : Application
     {
         StopSession();
         UnloadTranslator();
-        _cache.Clear();
+        _memory.Forget();
         _settings.Save();
         _ = DownloadAsync();
+        WarmUp();
 
         var hwnd = _messages!.Handle;
         Native.Unregister(hwnd, ScreenId);
@@ -133,7 +135,7 @@ public partial class App : Application
             if (_settings.LastArea is { } area && Native.IsOnScreen(area))
                 menu.Items.Add(TrayMenu.Item("Translate the same area again", ToggleLastArea, _settings.LastAreaHotkey));
             // The menu has to be gone before the screen freezes, or it is in the picture.
-            menu.Items.Add(TrayMenu.Item("Snip and translate once…", async () => { await Task.Delay(200); Snip(); }, _settings.SnipHotkey));
+            menu.Items.Add(TrayMenu.Item("Snip and translate once…", async () => { await Task.Delay(200); SnipAsync(); }, _settings.SnipHotkey));
         }
         else
         {
@@ -157,7 +159,6 @@ public partial class App : Application
         StopSession();
         _settings.SetLanguages(from, to);
         _settings.Save();
-        _cache.Clear();
         _window?.ShowLanguages();
         if (running != null) Start(running.Area, running.Border);
     }
@@ -194,6 +195,7 @@ public partial class App : Application
             if (current != _download) return;
             Report($"Ready. Press {_settings.ScreenHotkey} to translate the screen.");
             _downloadStatus = null;
+            WarmUp();
         }
         catch (OperationCanceledException) { }
         catch (Exception e)
@@ -219,7 +221,7 @@ public partial class App : Application
         else if (id == PeekId) Peek();
         else if (id == LastAreaId) ToggleLastArea();
         else if (id == PauseId) TogglePause();
-        else if (id == SnipId) Snip();
+        else if (id == SnipId) SnipAsync();
         return 0;
     }
 
@@ -228,11 +230,11 @@ public partial class App : Application
         if (!StopSession()) Start(Native.MonitorUnderCursor(), border: false);
     }
 
-    void ToggleRegion()
+    async void ToggleRegion()
     {
         if (_picking || StopSession()) return;
         _picking = true;
-        var area = RegionPicker.Pick(Native.MonitorUnderCursor());
+        var area = await new RegionPicker(Native.MonitorUnderCursor(), Native.Windows()).PickAsync();
         _picking = false;
         if (area is not { } chosen) return;
         _settings.LastArea = chosen;
@@ -240,18 +242,55 @@ public partial class App : Application
         Start(chosen, border: true);
     }
 
-    void Snip()
+    async void SnipAsync()
     {
         if (_picking) return;
         bool close = _session is { IsSnip: true };
         StopSession();
-        if (close) return;
+        if (close || !IsReady()) return;
         var monitor = Native.MonitorUnderCursor();
+        var windows = Native.Windows();
         var screen = Native.Capture(monitor);
+        var early = new EarlyReading(_ocr, screen, monitor, windows, _settings.Packs);
+        _idle.Stop();
+        _translator ??= Translator.Create(_settings);
+        // The session prepares it too and reports what goes wrong. This only gives it a head start.
+        var translator = _translator;
+        _ = Task.Run(() => translator.PrepareAsync(default)).ContinueWith(t => t.Exception);
         _picking = true;
-        var area = RegionPicker.Pick(monitor, screen);
+        var window = new RegionPicker(monitor, windows, screen);
+        window.Drawing += early.AimAt;
+        var area = await window.PickAsync();
         _picking = false;
-        if (area is { } chosen) Start(chosen, border: true, screen.Crop(chosen.Offset(-monitor.X, -monitor.Y)));
+        if (area is { } chosen) Start(chosen, border: false, new Snip(screen.Crop(chosen.Offset(-monitor.X, -monitor.Y)), early, window));
+        else
+        {
+            early.Stop();
+            _idle.Start();
+        }
+    }
+
+    bool IsReady()
+    {
+        if (Assets.MissingBytes(_settings.Engine) == 0) return true;
+        _tray.ShowBalloonTip(4000, "Not ready yet", _downloadStatus ?? "The models are still downloading.", Forms.ToolTipIcon.Info);
+        return false;
+    }
+
+    /// <summary>Does everything once that is slow the first time, so the first translation is as fast as the next.</summary>
+    void WarmUp()
+    {
+        if (Assets.MissingBytes(_settings.Engine) > 0) return;
+        var packs = _settings.Packs;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _ocr.WarmUp(packs);
+                LanguageFilter.For(_settings).NeedsTranslation("warm up");
+            }
+            catch (Exception e) { ErrorLog.Write("warm-up", e); }
+        });
     }
 
     bool StopSession()
@@ -264,19 +303,15 @@ public partial class App : Application
         return true;
     }
 
-    async void Start(Box area, bool border, Frame? still = null)
+    async void Start(Box area, bool border, Snip? snip = null)
     {
-        if (Assets.MissingBytes(_settings.Engine) > 0)
-        {
-            _tray.ShowBalloonTip(4000, "Not ready yet", _downloadStatus ?? "The models are still downloading.", Forms.ToolTipIcon.Info);
-            return;
-        }
+        if (!IsReady()) return;
         _idle.Stop();
         _translator ??= Translator.Create(_settings);
         Native.Register(_messages!.Handle, CopyId, _settings.CopyHotkey);
         Native.Register(_messages.Handle, PeekId, _settings.PeekHotkey);
-        if (still == null) Native.Register(_messages.Handle, PauseId, _settings.PauseHotkey);
-        var session = _session = new LiveSession(area, border, _ocr, _translator, _settings, _cache, still);
+        if (snip == null) Native.Register(_messages.Handle, PauseId, _settings.PauseHotkey);
+        var session = _session = new LiveSession(area, border, _ocr, _translator, _settings, _memory, snip);
         ShowState();
         try { await session.RunAsync(); }
         catch (Exception e)
@@ -289,6 +324,7 @@ public partial class App : Application
         _session = null;
         ReleaseSessionHotkeys();
         ShowState();
+        _ = _memory.SaveAsync();
         _idle.Start();
     }
 

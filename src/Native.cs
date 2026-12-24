@@ -4,8 +4,11 @@ using System.Runtime.InteropServices;
 
 namespace ScreenTranslate;
 
+public readonly record struct AppWindow(nint Handle, Box Box);
+
 static partial class Native
 {
+
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
@@ -27,6 +30,15 @@ static partial class Native
     [LibraryImport("user32.dll")] private static partial int DestroyIcon(nint icon);
     [LibraryImport("user32.dll")] private static partial int SetForegroundWindow(nint hwnd);
     [LibraryImport("user32.dll")] private static partial short GetAsyncKeyState(int key);
+    [LibraryImport("user32.dll")] private static partial nint GetTopWindow(nint parent);
+    [LibraryImport("user32.dll")] private static partial nint GetWindow(nint hwnd, uint which);
+    [LibraryImport("user32.dll")] private static partial int IsWindowVisible(nint hwnd);
+    [LibraryImport("user32.dll")] private static partial int IsIconic(nint hwnd);
+    [LibraryImport("user32.dll")] private static unsafe partial uint GetWindowThreadProcessId(nint hwnd, uint* process);
+    [LibraryImport("user32.dll", EntryPoint = "FindWindowExW", StringMarshalling = StringMarshalling.Utf16)] private static partial nint FindWindowEx(nint parent, nint after, string name, string? title);
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW")] private static unsafe partial int GetClassName(nint hwnd, char* name, int longest);
+    [LibraryImport("dwmapi.dll")] private static unsafe partial int DwmGetWindowAttribute(nint hwnd, int attribute, void* value, int size);
+    [LibraryImport("dwmapi.dll")] private static unsafe partial int DwmSetWindowAttribute(nint hwnd, int attribute, void* value, int size);
     [LibraryImport("gdi32.dll")] private static partial nint CreateCompatibleDC(nint dc);
     [LibraryImport("gdi32.dll")] private static partial int DeleteDC(nint dc);
     [LibraryImport("gdi32.dll")] private static partial nint CreateDIBSection(nint dc, ref BitmapInfo info, uint usage, out nint bits, nint section, uint offset);
@@ -36,6 +48,33 @@ static partial class Native
     [LibraryImport("kernel32.dll", EntryPoint = "CreateJobObjectW")] private static partial nint CreateJobObject(nint attributes, nint name);
     [LibraryImport("kernel32.dll")] private static unsafe partial int SetInformationJobObject(nint job, int infoClass, void* info, int length);
     [LibraryImport("kernel32.dll")] private static partial int AssignProcessToJobObject(nint job, nint process);
+
+    /// <summary>The visible windows of other apps, from front to back.</summary>
+    public static unsafe List<AppWindow> Windows()
+    {
+        const int FrameBounds = 9, Cloaked = 14, ExStyle = -20, ClickThrough = 0x20;
+        var windows = new List<AppWindow>();
+        for (nint window = GetTopWindow(0); window != 0; window = GetWindow(window, 2))
+        {
+            uint process;
+            int cloaked = 0;
+            Rect r;
+            GetWindowThreadProcessId(window, &process);
+            if (IsWindowVisible(window) == 0 || IsIconic(window) != 0 || process == Environment.ProcessId || (GetWindowLongPtr(window, ExStyle) & ClickThrough) != 0) continue;
+            DwmGetWindowAttribute(window, Cloaked, &cloaked, sizeof(int));
+            if (cloaked == 0 && DwmGetWindowAttribute(window, FrameBounds, &r, sizeof(Rect)) == 0) windows.Add(new AppWindow(window, new Box(r.L, r.T, r.R - r.L, r.B - r.T)));
+        }
+        return windows;
+    }
+
+    public static unsafe string ClassOf(nint window)
+    {
+        const int Longest = 256;
+        var name = stackalloc char[Longest];
+        return new string(name, 0, GetClassName(window, name, Longest));
+    }
+
+    public static nint ChildOfClass(nint window, string name) => FindWindowEx(window, 0, name, null);
 
     public static void Focus(nint hwnd) => SetForegroundWindow(hwnd);
 
@@ -114,6 +153,14 @@ static partial class Native
         const uint ExcludeFromCapture = 0x11;
         SetWindowLongPtr(hwnd, ExStyle, GetWindowLongPtr(hwnd, ExStyle) | Transparent | ToolWindow | Layered | NoActivate);
         return SetWindowDisplayAffinity(hwnd, ExcludeFromCapture) != 0;
+    }
+
+    /// <summary>Keeps a window that is open out of sight.</summary>
+    public static unsafe void Cloak(nint hwnd, bool on)
+    {
+        const int CloakAttribute = 13;
+        int value = on ? 1 : 0;
+        DwmSetWindowAttribute(hwnd, CloakAttribute, &value, sizeof(int));
     }
 
     public static void Place(nint hwnd, Box area, bool activate)

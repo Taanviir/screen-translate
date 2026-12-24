@@ -65,6 +65,19 @@ public static partial class Layout
         return columns.SelectMany(SplitAtLargerGaps).SelectMany(SplitWhereNotWrapped).OrderBy(b => b.Box.Y).ToList();
     }
 
+    /// <summary>Lines that could be one paragraph, going by their places alone. Each group can be read and put together without the others.</summary>
+    public static List<List<Box>> Connected(IEnumerable<Box> lines)
+    {
+        var groups = new List<List<Box>>();
+        foreach (var line in lines.OrderBy(l => l.Y).ThenBy(l => l.X))
+        {
+            var above = groups.Where(g => g.Any(l => Follows(l, line))).ToList();
+            groups.RemoveAll(above.Contains);
+            groups.Add([.. above.SelectMany(g => g), line]);
+        }
+        return groups;
+    }
+
     /// <summary>One line is mostly in a script the other does not use at all, so they are not one paragraph.</summary>
     static bool ChangesScript(string a, string b)
     {
@@ -77,7 +90,9 @@ public static partial class Layout
     static bool Follows(Box above, Box below)
     {
         int height = Math.Min(above.H, below.H);
-        bool sameSize = Math.Max(above.H, below.H) < height * 1.4;
+        // The last characters of a paragraph can wrap alone, and such short text gets a taller box than a long line.
+        bool isRemainder = above.W > above.H * 8 && below.W < below.H * 3 && (Math.Abs(above.X - below.X) < height / 2 || Math.Abs(above.Right - below.Right) < height / 2);
+        bool sameSize = Math.Max(above.H, below.H) < height * (isRemainder ? 1.7 : 1.4);
         int gap = below.Y - above.Bottom;
         bool aligned = Math.Abs(above.X - below.X) < height || Math.Abs(above.Right - below.Right) < height
             || Math.Abs(above.X + above.Right - below.X - below.Right) < height * 2;
@@ -158,7 +173,7 @@ public static partial class Layout
     {
         var text = lines[0].Text;
         foreach (var line in lines.Skip(1))
-            text = IsUnspaced(text) && IsUnspaced(line.Text) ? text + line.Text
+            text = IsUnspaced(text) && (IsUnspaced(line.Text) || IsUnspaced(line.Text[..1])) ? text + line.Text
                 : text.EndsWith('-') && text.Length > 1 && char.IsLetter(text[^2]) && char.IsLower(line.Text[0]) ? text[..^1] + line.Text
                 : text + " " + line.Text;
         var box = lines.Select(l => l.Box).Aggregate((a, b) => a.Union(b));

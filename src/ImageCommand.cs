@@ -61,7 +61,7 @@ static class ImageCommand
             var patches = blocks.Select((b, i) =>
             {
                 var (back, fore) = Patches.ColoursOf(frame, b.Box);
-                var (room, anchor) = Patches.RoomFor(frame, b, blocks, back);
+                var (room, anchor) = Patches.RoomFor(frame, b, blocks.Select(o => o.Box), back);
                 return new Patch(texts[i], b.Box, room, b.LineHeight, b.Lines, back, fore, anchor);
             }).ToList();
             Render(picture, patches, to.IsRightToLeft, output);
@@ -80,7 +80,7 @@ static class ImageCommand
         var view = new PatchView();
         var dpi = VisualTreeHelper.GetDpi(view);
         var size = new Size(picture.PixelWidth / dpi.DpiScaleX, picture.PixelHeight / dpi.DpiScaleY);
-        view.Show(patches, null, rightToLeft, border: false);
+        view.Show(patches, [], null, rightToLeft, border: false);
         view.Measure(size);
         view.Arrange(new Rect(size));
         view.UpdateLayout();

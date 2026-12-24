@@ -25,11 +25,11 @@ Uninstalling asks whether to delete the models and settings too.
 ## Use
 
 - `Ctrl+Alt+T` translates the monitor your mouse is on.
-- `Ctrl+Alt+R` lets you drag out an area to translate. Esc cancels.
+- `Ctrl+Alt+R` lets you drag out an area to translate, or click a window. Esc cancels.
 - `Ctrl+Alt+Shift+R` translates the same area as last time.
 - Press any of them again to stop.
 
-`Win+Shift+X` works like the Snipping Tool. The screen freezes, you drag out an area, and it is translated once. The result stays until you press Esc or click. Use it for menus and subtitles that would be gone before you finish dragging.
+`Win+Shift+X` works like the Snipping Tool. The screen freezes. Click a window to translate all of it, or drag out an area. It is translated once. The text being translated is marked in blue, and a note beside the area says what the app is doing. The result stays until you press Esc or click. This is the quickest way to translate a desktop app, and it catches menus and subtitles that would be gone before you finish dragging.
 
 While a translation is showing:
 
@@ -66,16 +66,20 @@ With DeepL or Google, the text on your screen leaves your PC. Windows encrypts t
 
 When the cloud service fails, is offline or has no characters left, the app says so and uses the local model instead, if you have downloaded it. It tries the cloud service again after a minute.
 
+The app remembers translations, so text it has seen before shows at once and isn't sent again. They are in `%LOCALAPPDATA%\ScreenTranslate\translations.dat`, encrypted for your Windows account. To forget them, exit the app and delete that file.
+
 ## Limits
 
 - It can read the languages under "Translate from". It can translate into more, such as Hebrew, Bengali and Khmer, because the OCR has no model for those scripts.
 - Tell it which languages you read, under "Look for" in the settings. With only Arabic and Chinese chosen, the first read of an Arabic page took 1.3 to 3.5 seconds. With any language allowed it took 5 to 9.
 - On an Intel Core Ultra 7 255H, the local model took 5 to 6 seconds to translate a screen with 20 pieces of text. The text nearest your mouse comes first. After that, a changed line takes about half a second. The model loads in 3 to 4 seconds, but the very first load took 45.
+- Text from browsers, menus, dialogs and File Explorer is exact and fast. Text in pictures, videos, games and apps that don't share it, such as WeCom, has to be read from the screen, which is slower and makes mistakes. The first translation after a browser starts is slower too, because the browser only starts sharing its text when asked.
+- With DeepL and 0.8 seconds of dragging, snips of made-up Chinese and Arabic app windows with 14 to 18 texts were mostly translated 0.4 to 1 second after letting go. A click on a whole window with about 60 showed the first after 0.3 to 0.9 seconds and all of them after 1 to 3. A busy PC takes longer. That was with only Arabic and Chinese chosen; any language takes several times as long for Arabic.
 - Reading runs on the CPU. The app remembers lines it has read, so scrolling costs little: a 1200x800 window with a scrolling log used 0.3 to 0.8 of a core, depending on what else was running. New text costs more, so translating an area is still lighter than the whole screen.
 - An area that keeps changing without needing translation is read less often. Foreign text that appears there can take up to 4 seconds longer to show.
 - Subtitles over moving video appear about half a second late, plus the time to translate them.
 - Menu items and buttons near each other are translated together, because a word like "Beenden" means little alone. A single word with nothing beside it can still come out wrong.
-- The app uses about 300 to 500 MB of memory while reading. The local model takes another 2.7 GB until it unloads. Pausing doesn't unload it.
+- The app keeps its reading models loaded so that snips start at once. It uses about 220 MB of memory while it waits and 350 to 550 MB after reading. The local model takes another 2.7 GB until it unloads. Pausing doesn't unload it.
 - Arabic numbers written as ٠ to ٩ can still be misread. On a test page with 64 of them, 55 were right.
 - Text already in your target language stays as it is.
 - Protected video and some exclusive fullscreen games capture as black, so there is nothing to read.
@@ -84,11 +88,12 @@ When the cloud service fails, is offline or has no characters left, the app says
 ## How it works
 
 1. `Native.cs` captures the area and `Frame.cs` finds the tiles that changed.
-2. `Ocr.cs` reads those tiles with PP-OCR models on the CPU. `Digits.cs` checks Arabic numbers against the digits in the Windows fonts.
-3. `Layout.cs` joins wrapped lines into paragraphs and keeps menu and list items apart.
-4. `LanguageFilter.cs` drops text that is already in the target language.
-5. `Translators.cs` translates each paragraph on its own and each group of menu items as one list. The cloud services get a whole page at once, because many small requests are slower and hit their limits. The local model runs in a private llama.cpp server that stops 10 minutes after the last use.
-6. `Patches.cs` finds the colours of the text and how much room its card or button has, and `Overlay.cs` draws the translation there.
+2. `Ocr.cs` finds the lines of text in those tiles. `ScreenText.cs` asks the app on the screen for the exact text of each line, the way a screen reader does. `Labels.cs` does the same for the menus, buttons and lists of ordinary Windows apps. PP-OCR models on the CPU read the lines that no app answers for. A snip does both at once and does not wait for an app that is slow to answer. `Digits.cs` checks Arabic numbers against the digits in the Windows fonts.
+3. A snip starts reading as soon as you press the shortcut, while you are still dragging (`EarlyReading.cs`).
+4. `Layout.cs` joins wrapped lines into paragraphs and keeps menu and list items apart.
+5. `LanguageFilter.cs` drops text that is already in the target language.
+6. `Translators.cs` translates each paragraph on its own and each group of menu items as one list. The cloud services get a whole page at once, because many small requests are slower and hit their limits. The local model runs in a private llama.cpp server that stops 10 minutes after the last use.
+7. `Patches.cs` finds the colours of the text and how much room its card or button has, and `Overlay.cs` draws the translation there.
 
 To test without the overlay, run it on a picture. It writes the picture and a log with timings:
 

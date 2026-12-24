@@ -12,7 +12,7 @@ public static class Patches
     /// On a plain background it ends at the edge of the card or button the text is in.
     /// A label in the middle of a button gets the space on both sides.
     /// </summary>
-    public static (Box Room, Anchor Anchor) RoomFor(Frame frame, TextBlock block, IEnumerable<TextBlock> all, Color background)
+    public static (Box Room, Anchor Anchor) RoomFor(Frame frame, TextBlock block, IEnumerable<Box> taken, Color background)
     {
         var box = block.Box;
         var side = block.IsRightToLeft ? Anchor.Right : Anchor.Left;
@@ -21,7 +21,7 @@ public static class Patches
         int left = side == Anchor.Right ? Math.Max(0, box.X - ahead) : box.X;
         int right = side == Anchor.Left ? Math.Min(frame.W, box.Right + ahead) : box.Right;
         int bottom = Math.Min(frame.H, box.Bottom + (block.Lines > 1 || plain ? block.LineHeight : 0));
-        foreach (var other in all.Select(b => b.Box).Where(b => b != box))
+        foreach (var other in taken.Where(b => b != box))
         {
             if (other.Y < box.Bottom && box.Y < other.Bottom)
             {

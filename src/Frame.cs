@@ -8,6 +8,13 @@ public readonly record struct Box(int X, int Y, int W, int H)
     public double DistanceTo(int x, int y) => double.Hypot(Math.Max(0, Math.Max(X - x, x - Right)), Math.Max(0, Math.Max(Y - y, y - Bottom)));
     public Box Offset(int dx, int dy) => new(X + dx, Y + dy, W, H);
 
+    /// <summary>The part they share. Only for boxes that intersect.</summary>
+    public Box Intersect(Box o)
+    {
+        int x = Math.Max(X, o.X), y = Math.Max(Y, o.Y);
+        return new Box(x, y, Math.Min(Right, o.Right) - x, Math.Min(Bottom, o.Bottom) - y);
+    }
+
     public Box Union(Box o)
     {
         int x = Math.Min(X, o.X), y = Math.Min(Y, o.Y);

@@ -43,6 +43,16 @@ public static class Translator
     public static ICloudTranslator Cloud(Settings settings) =>
         settings.Engine == Engine.DeepL ? new DeepLTranslator(settings.DeepLKey) : new GoogleTranslator(settings.GoogleKey);
 
+    public static HttpClient CloudClient() =>
+        new(new SocketsHttpHandler { PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5) }) { Timeout = TimeSpan.FromSeconds(20) };
+
+    /// <summary>Opens the connection while the screen is still being read. A failure shows up again with the first text.</summary>
+    public static async Task ConnectAsync(HttpClient http, string host)
+    {
+        try { using var _ = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, host)); }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
     /// <summary>Sends a request, and again after a pause when the service is too busy.</summary>
     public static async Task<JsonElement> SendAsync(HttpClient http, Func<HttpRequestMessage> request, string service, CancellationToken ct)
     {
@@ -277,15 +287,19 @@ public sealed class FallbackTranslator(ITranslator cloud, Func<ITranslator> crea
 
 public sealed class DeepLTranslator(string key) : ICloudTranslator
 {
-    readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    readonly HttpClient _http = Translator.CloudClient();
     readonly string _host = key.EndsWith(":fx") ? "https://api-free.deepl.com" : "https://api.deepl.com";
 
     public int Parallelism => 2;
 
     public bool TakesWholePages => true;
 
-    public Task PrepareAsync(CancellationToken ct) =>
-        key.Length > 0 ? Task.CompletedTask : throw new InvalidOperationException("Add a DeepL API key in Settings.");
+    public Task PrepareAsync(CancellationToken ct)
+    {
+        if (key.Length == 0) throw new InvalidOperationException("Add a DeepL API key in Settings.");
+        _ = Translator.ConnectAsync(_http, _host);
+        return Task.CompletedTask;
+    }
 
     public async Task<string> CheckKeyAsync(CancellationToken ct)
     {
@@ -313,14 +327,19 @@ public sealed class DeepLTranslator(string key) : ICloudTranslator
 
 public sealed class GoogleTranslator(string key) : ICloudTranslator
 {
-    readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    const string Host = "https://translation.googleapis.com";
+    readonly HttpClient _http = Translator.CloudClient();
 
     public int Parallelism => 2;
 
     public bool TakesWholePages => true;
 
-    public Task PrepareAsync(CancellationToken ct) =>
-        key.Length > 0 ? Task.CompletedTask : throw new InvalidOperationException("Add a Google Cloud API key in Settings.");
+    public Task PrepareAsync(CancellationToken ct)
+    {
+        if (key.Length == 0) throw new InvalidOperationException("Add a Google Cloud API key in Settings.");
+        _ = Translator.ConnectAsync(_http, Host);
+        return Task.CompletedTask;
+    }
 
     public async Task<string> CheckKeyAsync(CancellationToken ct)
     {
@@ -336,7 +355,7 @@ public sealed class GoogleTranslator(string key) : ICloudTranslator
         return result.GetProperty("data").GetProperty("translations").EnumerateArray().Select(t => t.GetProperty("translatedText").GetString()!).ToArray();
     }
 
-    Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct) => Translator.SendAsync(_http, () => new(method, "https://translation.googleapis.com/language/translate/v2" + path)
+    Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct) => Translator.SendAsync(_http, () => new(method, Host + "/language/translate/v2" + path)
     {
         Headers = { { "X-goog-api-key", key } },
         Content = body == null ? null : JsonContent.Create(body),

@@ -2,6 +2,10 @@ using System.Diagnostics;
 
 namespace ScreenTranslate;
 
+/// <param name="Picture">The chosen part of the frozen screen.</param>
+/// <param name="Window">Shows the frozen screen, and then the translation on it.</param>
+public sealed record Snip(Frame Picture, EarlyReading Early, RegionPicker Window);
+
 /// <summary>
 /// Watches one area of the screen until stopped, or translates a still picture of it once. It reads only what changed, and drops a patch as soon as the pixels under it move.
 /// Everything here runs on the UI thread except the capture, the OCR and the translation calls.
@@ -18,6 +22,7 @@ public sealed class LiveSession
     const int Breather = 4;
 
     const int MergeWithin = 48;
+    static readonly TimeSpan TextPatience = TimeSpan.FromMilliseconds(400);
 
     /// <summary>The most texts DeepL takes in one request.</summary>
     const int LargestPage = 50;
@@ -25,11 +30,11 @@ public sealed class LiveSession
     sealed record Pending(Box Box, List<Box> Tiles, TimeSpan First, TimeSpan Last);
     sealed record History(int DullReads, TimeSpan ReadAt, TimeSpan RestUntil, TimeSpan UsefulUntil, TimeSpan Took);
 
-    sealed class Item(TextBlock block, Patch patch, bool[]? ink)
+    sealed class Item(TextBlock block)
     {
         public readonly TextBlock Block = block;
-        public readonly bool[]? Ink = ink;
-        public Patch Patch = patch;
+        public bool[]? Ink;
+        public Patch Patch = new("", block.Box, block.Box, block.LineHeight, block.Lines, default, default, Anchor.Left);
         public bool Translated, Gone;
     }
 
@@ -38,10 +43,10 @@ public sealed class LiveSession
     public Box Area => _area;
     public bool Border => _border;
 
-    public bool IsSnip => _still != null;
+    public bool IsSnip => _snip != null;
 
     readonly Box _area;
-    readonly Frame? _still;
+    readonly Snip? _snip;
     readonly bool _border;
     readonly Ocr _ocr;
     readonly ITranslator _translator;
@@ -49,22 +54,27 @@ public sealed class LiveSession
     readonly string[]? _packs;
     readonly Language _to;
     readonly LanguageFilter _filter;
-    readonly Dictionary<string, string> _cache;
+    readonly TranslationMemory _memory;
+    readonly string _scope;
     readonly List<Job> _waiting = [], _running = [];
     readonly CancellationTokenSource _stop = new();
-    readonly OverlayWindow _overlay;
+    readonly IOverlay _overlay;
     readonly List<Item> _items = [];
     readonly Dictionary<Box, History> _tiles = [];
     readonly Stopwatch _clock = Stopwatch.StartNew();
-    string? _status, _error, _notice, _problem;
+    List<Box> _unread = [];
+    Note? _status;
+    string? _error, _notice, _problem;
     TaskCompletionSource? _paused;
+    bool _isReading;
 
-    public LiveSession(Box area, bool border, Ocr ocr, ITranslator translator, Settings settings, Dictionary<string, string> cache, Frame? still = null)
+    public LiveSession(Box area, bool border, Ocr ocr, ITranslator translator, Settings settings, TranslationMemory memory, Snip? snip = null)
     {
-        (_area, _border, _ocr, _translator, _cache, _still) = (area, border, ocr, translator, cache, still);
+        (_area, _border, _ocr, _translator, _memory, _snip) = (area, border, ocr, translator, memory, snip);
+        _scope = TranslationMemory.ScopeOf(settings);
         (_from, _to, _packs) = (settings.Source, settings.Target, settings.Packs);
-        _filter = new LanguageFilter(settings.PossibleSources, _to);
-        _overlay = new OverlayWindow(area, still);
+        _filter = LanguageFilter.For(settings);
+        _overlay = (IOverlay?)snip?.Window ?? new OverlayWindow(area);
     }
 
     public void Stop()
@@ -81,7 +91,7 @@ public sealed class LiveSession
         var paused = _paused;
         _paused = paused == null ? new TaskCompletionSource() : null;
         paused?.SetResult();
-        Notify(IsPaused ? "Paused" : "Translating again");
+        Redraw();
     }
 
     /// <summary>Hides the translations while the original is wanted.</summary>
@@ -112,9 +122,9 @@ public sealed class LiveSession
         try
         {
             _overlay.Show();
-            SetStatus("Reading the screen…");
+            SetStatus("Reading…");
             ready = Task.Run(() => _translator.PrepareAsync(_stop.Token));
-            await (_still != null ? ReadOnceAsync(_still, ready) : WatchAsync(ready));
+            await (_snip != null ? ReadOnceAsync(_snip, ready) : WatchAsync(ready));
         }
         catch (OperationCanceledException) { }
         finally
@@ -125,13 +135,29 @@ public sealed class LiveSession
         }
     }
 
-    async Task ReadOnceAsync(Frame still, Task ready)
+    async Task ReadOnceAsync(Snip snip, Task ready)
     {
         var dismissed = DismissedAsync();
-        var reading = ReadAsync(still, new Box(0, 0, _area.W, _area.H), ready, _stop.Token);
-        if (await Task.WhenAny(reading, dismissed) == reading && (await reading).Count == 0) SetStatus("Nothing to translate here.");
+        var reading = ReadStillAsync(snip, ready);
+        if (await Task.WhenAny(reading, dismissed) == reading) await reading;
         await dismissed;
         Stop();
+    }
+
+    async Task ReadStillAsync(Snip snip, Task ready)
+    {
+        _isReading = true;
+        _unread = await snip.Early.LinesAsync(_area, _stop.Token);
+        Redraw();
+        await foreach (var read in snip.Early.ReadAsync(_area, _stop.Token))
+        {
+            var blocks = await Task.Run(() => read.Where(b => _filter.NeedsTranslation(b.Text)).ToList(), _stop.Token);
+            _unread.RemoveAll(l => read.Any(b => b.Box.Intersects(l)));
+            Add(snip.Picture, blocks, ready);
+        }
+        _isReading = false;
+        _unread.Clear();
+        UpdateStatus(ready);
     }
 
     /// <summary>Waits for Esc or a click anywhere. Losing the focus does not count, because other apps take it at any time.</summary>
@@ -147,7 +173,7 @@ public sealed class LiveSession
     {
         var ct = _stop.Token;
         var previous = await Task.Run(() => Native.Capture(_area), ct);
-        await ReadAsync(previous, new Box(0, 0, _area.W, _area.H), ready, ct);
+        if ((await ReadAsync(previous, new Box(0, 0, _area.W, _area.H), ready, ct)).Count == 0) Notify("Nothing to translate yet", 2500);
         List<Pending> dirty = [];
         while (true)
         {
@@ -237,35 +263,49 @@ public sealed class LiveSession
             area = wider;
         }
 
-        var blocks = await Task.Run(() => Layout.Group(_ocr.Read(frame.Crop(area), _packs, ct))
-            .Select(b => b with { Box = b.Box.Offset(area.X, area.Y) })
-            .Where(b => _filter.NeedsTranslation(b.Text)).ToList(), ct);
+        var blocks = await Task.Run(() => FindBlocks(frame.Crop(area), area, ct).Where(b => _filter.NeedsTranslation(b.Text)).ToList(), ct);
 
         var replaced = _items.Where(i => i.Block.Box.Intersects(area)).ToList();
         var kept = replaced.Where(i => blocks.Any(b => IsSame(b, i.Block))).ToList();
         Remove(replaced.Except(kept).ToList());
+        Add(frame, blocks.Where(b => !kept.Any(k => IsSame(b, k.Block))).ToList(), ready);
+        return blocks;
+    }
 
-        var all = _items.Select(i => i.Block).Concat(blocks).ToList();
-        var added = new List<Item>();
-        foreach (var block in blocks.Where(b => !kept.Any(k => IsSame(b, k.Block))))
-        {
-            var (back, fore) = Patches.ColoursOf(frame, block.Box);
-            var (room, anchor) = Patches.RoomFor(frame, block, all, back);
-            var patch = new Patch("", block.Box, room, block.LineHeight, block.Lines, back, fore, anchor);
-            added.Add(new Item(block, patch, Patches.InkOf(frame, Core(block), fore)));
-        }
+    void Add(Frame frame, List<TextBlock> blocks, Task ready)
+    {
+        var added = blocks.Select(b => new Item(b)).ToList();
         _items.AddRange(added);
         var unknown = added.Where(i => !ShowKnown(i));
         _waiting.AddRange((_translator.TakesWholePages ? unknown.Chunk(LargestPage).Select(c => c.ToList()) : Layout.Batch(unknown, i => i.Block))
             .Select(items => new Job(items, CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))));
         _ = StartWaitingAsync(ready);
+
+        // The translator already has the text while this works out how to draw it.
+        var taken = _items.Select(i => i.Block.Box).Concat(_unread).ToList();
+        Parallel.ForEach(added, item =>
+        {
+            var (back, fore) = Patches.ColoursOf(frame, item.Block.Box);
+            var (room, anchor) = Patches.RoomFor(frame, item.Block, taken, back);
+            item.Patch = item.Patch with { Room = room, Background = back, Foreground = fore, Anchor = anchor };
+            item.Ink = Patches.InkOf(frame, Core(item.Block), fore);
+        });
         UpdateStatus(ready);
-        return blocks;
+    }
+
+    List<TextBlock> FindBlocks(Frame picture, Box place, CancellationToken ct)
+    {
+        var lines = _ocr.Find(picture);
+        var windows = Native.Windows();
+        var exact = ScreenText.Read(lines, place.Offset(_area.X, _area.Y), windows, new Labels(windows), TextPatience);
+        var unread = lines.Except(exact.SelectMany(p => p.Lines)).ToList();
+        return exact.Select(p => p.Block).Concat(Layout.Group(_ocr.Read(picture, unread, _packs, ct)))
+            .Select(b => b with { Box = b.Box.Offset(place.X, place.Y) }).ToList();
     }
 
     bool ShowKnown(Item item)
     {
-        if (!_cache.TryGetValue(item.Block.Text, out var text)) return false;
+        if (_memory.Find(_scope, item.Block.Text) is not { } text) return false;
         item.Patch = item.Patch with { Text = text };
         return item.Translated = true;
     }
@@ -303,11 +343,14 @@ public sealed class LiveSession
         var ct = job.Cancel.Token;
         try
         {
-            var texts = await _translator.TranslateAsync(job.Items.Select(i => i.Block.Text).ToList(), _from, _to, ct);
+            // Tables repeat the same words on every row.
+            var different = job.Items.Select(i => i.Block.Text).Distinct().ToList();
+            var translated = different.Zip(await _translator.TranslateAsync(different, _from, _to, ct)).ToDictionary(t => t.First, t => t.Second);
             ct.ThrowIfCancellationRequested();
-            foreach (var (item, text) in job.Items.Zip(texts))
+            foreach (var (original, text) in translated) _memory.Keep(_scope, original, text, lasting: _translator.Problem == null);
+            foreach (var item in job.Items)
             {
-                _cache[item.Block.Text] = text;
+                var text = translated[item.Block.Text];
                 item.Patch = item.Patch with { Text = text };
                 item.Translated = true;
             }
@@ -349,19 +392,29 @@ public sealed class LiveSession
         Redraw();
     }
 
-    void UpdateStatus(Task ready) => SetStatus(_error
-        ?? (_items.All(i => i.Translated) ? null : ready.IsCompleted ? "Translating…" : "Loading the translator…"));
-
-    void SetStatus(string? status)
+    void UpdateStatus(Task ready)
     {
-        _status = status;
+        int left = _items.Count(i => !i.Translated);
+        if (_error != null) SetStatus(_error, busy: false);
+        else if (left > 0) SetStatus(!ready.IsCompleted ? "Loading the translator…" : left == 1 ? "Translating 1 text…" : $"Translating {left} texts…");
+        else if (_isReading) SetStatus("Reading…");
+        else if (IsSnip && !_items.Any(IsShown)) SetStatus("Nothing to translate here", busy: false);
+        else SetStatus(null);
+    }
+
+    void SetStatus(string? status, bool busy = true)
+    {
+        _status = status == null ? null : new Note(status, busy);
         Redraw();
     }
 
     void Redraw()
     {
         if (_stop.IsCancellationRequested) return;
-        _overlay.View.Show(_items.Where(IsShown).Select(i => i.Patch).ToList(), _notice ?? _status, _to.IsRightToLeft, _border);
+        var note = _notice != null ? new Note(_notice, false) : IsPaused ? new Note("Paused", false) : _status;
+        // Over the live screen the marks would flicker with every change.
+        var waiting = IsSnip ? _unread.Concat(_items.Where(i => !i.Translated).Select(i => i.Block.Box)).ToList() : [];
+        _overlay.View.Show(_items.Where(IsShown).Select(i => i.Patch).ToList(), waiting, note, _to.IsRightToLeft, _border);
     }
 
     static bool IsShown(Item i) => i.Patch.Text.Length > 0 && !i.Patch.Text.Equals(i.Block.Text, StringComparison.OrdinalIgnoreCase);
