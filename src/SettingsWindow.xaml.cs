@@ -16,6 +16,7 @@ public partial class SettingsWindow : Window
     readonly List<string> _lookFor;
     string _deepLKey, _googleKey;
     Engine _shown;
+    CancellationTokenSource _check = new();
 
     /// <param name="apply">Saves and applies the settings. Returns a problem to show, or null.</param>
     public SettingsWindow(Settings settings, Func<string?> apply)
@@ -53,7 +54,6 @@ public partial class SettingsWindow : Window
     {
         KeepKey();
         _shown = (Engine)Service.SelectedIndex;
-        KeyState.Text = "";
         ShowKey();
     }
 
@@ -65,10 +65,21 @@ public partial class SettingsWindow : Window
 
     void ShowKey()
     {
-        KeyPanel.Visibility = _shown == Engine.Local ? Visibility.Collapsed : Visibility.Visible;
+        KeyLabel.Visibility = KeyPanel.Visibility = _shown == Engine.Local ? Visibility.Hidden : Visibility.Visible;
         ApiKey.Password = _shown == Engine.DeepL ? _deepLKey : _googleKey;
-        KeyHelp.Text = $"Paste your {(_shown == Engine.DeepL ? "DeepL" : "Google Cloud")} API key. Text on your screen will be sent to {(_shown == Engine.DeepL ? "DeepL" : "Google")}.";
+        KeyChanged(this, new());
     }
+
+    void KeyChanged(object sender, RoutedEventArgs e)
+    {
+        _check.Cancel();
+        KeyState.Text = "";
+        TestButton.IsEnabled = ApiKey.Password.Trim().Length > 0;
+    }
+
+    void AskForKeys(object sender, KeyboardFocusChangedEventArgs e) => ((TextBox)sender).Text = "Press new keys…";
+
+    void ShowKeys(object sender, KeyboardFocusChangedEventArgs e) => ((TextBox)sender).Text = _hotkeys[(TextBox)sender].ToString();
 
     void RecordHotkey(object sender, KeyEventArgs e)
     {
@@ -117,20 +128,28 @@ public partial class SettingsWindow : Window
         }
     }
 
+    void TestClicked(object sender, RoutedEventArgs e) => CheckKey();
+
+    /// <summary>Tries the key in the box, saved or not.</summary>
     async void CheckKey()
     {
-        KeyState.Text = "Checking the key…";
+        KeepKey();
+        _check.Cancel();
+        _check = new();
+        var ct = _check.Token;
+        KeyState.Text = "Testing…";
+        string result;
         try
         {
-            using var service = Translator.Cloud(_settings);
-            await service.PrepareAsync(default);
-            KeyState.Text = await service.CheckKeyAsync(default);
+            using var service = Translator.Cloud(_shown, _shown == Engine.DeepL ? _deepLKey : _googleKey);
+            result = await service.CheckKeyAsync(ct);
         }
-        catch (InvalidOperationException e) { KeyState.Text = e.Message; }
-        catch (Exception e) when (e is System.Net.Http.HttpRequestException or OperationCanceledException) { KeyState.Text = "The key could not be checked, because there is no connection."; }
+        catch (InvalidOperationException e) { result = e.Message; }
+        catch (Exception e) when (e is System.Net.Http.HttpRequestException or OperationCanceledException) { result = "Not connected. Check your internet connection."; }
+        if (!ct.IsCancellationRequested) KeyState.Text = result;
     }
 
-    void FromChanged(object sender, SelectionChangedEventArgs e) => LookForRow.Height = new GridLength(From.SelectedItem is Language ? 0 : 44);
+    void FromChanged(object sender, SelectionChangedEventArgs e) => LookFor.IsEnabled = !(From.SelectedItem is Language);
 
     void ShowLookFor() => LookFor.Content = _lookFor.Count == 0 ? "Any language" : string.Join(", ", _lookFor.Select(c => Languages.Find(c)!.Name));
 

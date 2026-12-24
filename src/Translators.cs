@@ -28,7 +28,7 @@ public interface ITranslator : IDisposable
 
 public interface ICloudTranslator : ITranslator
 {
-    /// <summary>Asks the service about the key without translating anything.</summary>
+    /// <summary>Translates one word, which fails for every reason a real text would.</summary>
     /// <returns>What to tell the user when the key works.</returns>
     Task<string> CheckKeyAsync(CancellationToken ct);
 }
@@ -40,8 +40,11 @@ public static class Translator
     public static ITranslator Create(Settings settings) => settings.Engine == Engine.Local ? new LocalTranslator()
         : new FallbackTranslator(Cloud(settings), () => new LocalTranslator(), () => Assets.MissingBytes(Engine.Local) == 0);
 
-    public static ICloudTranslator Cloud(Settings settings) =>
-        settings.Engine == Engine.DeepL ? new DeepLTranslator(settings.DeepLKey) : new GoogleTranslator(settings.GoogleKey);
+    public static ICloudTranslator Cloud(Settings settings) => Cloud(settings.Engine, settings.Engine == Engine.DeepL ? settings.DeepLKey : settings.GoogleKey);
+
+    public static ICloudTranslator Cloud(Engine engine, string key) => engine == Engine.DeepL ? new DeepLTranslator(key) : new GoogleTranslator(key);
+
+    public static Task TryAsync(ITranslator service, CancellationToken ct) => service.TranslateAsync(["你好"], null, Languages.Find("en")!, ct);
 
     public static HttpClient CloudClient() =>
         new(new SocketsHttpHandler { PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5) }) { Timeout = TimeSpan.FromSeconds(20) };
@@ -81,13 +84,19 @@ public static class Translator
     static async Task<JsonElement> ReadAsync(HttpResponseMessage response, string service, CancellationToken ct)
     {
         if (!response.IsSuccessStatusCode)
+        {
+            var details = await response.Content.ReadAsStringAsync(ct);
             throw new InvalidOperationException((int)response.StatusCode switch
             {
-                400 or 401 or 403 => $"{service} does not accept the API key. Check it in Settings.",
+                403 when details.Contains("SERVICE_DISABLED") => "Turn on the Cloud Translation API in Google Cloud.",
+                403 when details.Contains("BILLING_DISABLED") => "Turn on billing in Google Cloud.",
+                403 when details.Contains("API_KEY_SERVICE_BLOCKED") => "This key isn't allowed to use the Cloud Translation API.",
+                400 or 401 or 403 => $"{service} does not accept the API key.",
                 429 => $"{service} is too busy.",
                 456 => $"The {service} characters are used up.",
                 var code => $"{service} returned error {code}.",
             });
+        }
         return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
     }
 }
@@ -315,9 +324,10 @@ public sealed class DeepLTranslator(string key) : ICloudTranslator
 
     public async Task<string> CheckKeyAsync(CancellationToken ct)
     {
+        await Translator.TryAsync(this, ct);
         var usage = await SendAsync(HttpMethod.Get, "/v2/usage", null, ct);
         long limit = usage.GetProperty("character_limit").GetInt64(), left = Math.Max(0, limit - usage.GetProperty("character_count").GetInt64());
-        return $"The key works. {left:N0} of {limit:N0} characters left.";
+        return $"Connected. {left:N0} of {limit:N0} characters left.";
     }
 
     public Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct) =>
@@ -358,8 +368,8 @@ public sealed class GoogleTranslator(string key) : ICloudTranslator
 
     public async Task<string> CheckKeyAsync(CancellationToken ct)
     {
-        await SendAsync(HttpMethod.Get, "/languages", null, ct);
-        return "The key works.";
+        await Translator.TryAsync(this, ct);
+        return "Connected.";
     }
 
     public Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct) =>

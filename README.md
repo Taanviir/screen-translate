@@ -62,7 +62,7 @@ Copy the whole `dist` folder to a Windows drive and run `ScreenTranslate.exe`.
 | DeepL | In the cloud, needs an API key | First 1,000,000 characters free, once |
 | Google Cloud Translation | In the cloud, needs an API key and a payment card | First 500,000 characters a month free |
 
-With DeepL or Google, the text on your screen leaves your PC. Windows encrypts the saved keys for your user account. The settings check the key, and with DeepL show how many characters are left.
+With DeepL or Google, the text on your screen leaves your PC. Windows encrypts the saved keys for your user account. "Test" in the settings translates one word to check the key, and with DeepL shows how many characters are left.
 
 When the cloud service fails, is offline or has no characters left, the app says so and uses the local model instead, if you have downloaded it. It tries the cloud service again after a minute.
 
