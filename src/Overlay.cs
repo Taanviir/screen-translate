@@ -70,7 +70,12 @@ public sealed class PatchView : FrameworkElement
         dc.Pop();
     }
 
-    /// <summary>Beside the area where there is room, so it covers no text. The size follows the scale of the screen.</summary>
+    /// <summary>The place for something under the area, or above it, or inside when there is no room beside it.</summary>
+    public static (double X, double Y) Beside(Box area, double w, double h, double width, double height, double gap) =>
+        (Math.Clamp(area.X + (area.W - w) / 2, 0, Math.Max(0, width - w)),
+            area.Bottom + gap + h <= height ? area.Bottom + gap : area.Y - gap - h >= 0 ? area.Y - gap - h : area.Bottom - gap - h);
+
+    /// <summary>The size follows the scale of the screen.</summary>
     void DrawNote(DrawingContext dc, Note note, double width, double height, double scale)
     {
         double gap = 10 * scale, pad = 12 * scale, ring = note.Busy ? 12 * scale : 0, lead = note.Busy ? ring + 8 * scale : 0;
@@ -78,9 +83,7 @@ public sealed class PatchView : FrameworkElement
         text.FlowDirection = FlowDirection.LeftToRight;
         text.MaxTextWidth = Math.Max(60, Math.Min(width, 520 * scale) - 2 * (gap + pad) - lead);
         double w = text.Width + lead + 2 * pad, h = text.Height + 12 * scale;
-        double x = Math.Clamp(Area.X + (Area.W - w) / 2, 0, Math.Max(0, width - w));
-        double y = Area.Bottom + gap + h <= height ? Area.Bottom + gap
-            : Area.Y - gap - h >= 0 ? Area.Y - gap - h : Area.Bottom - gap - h;
+        var (x, y) = Beside(Area, w, h, width, height, gap);
         dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xF2, 0x1F, 0x1F, 0x23)), null, new Rect(x, y, w, h), h / 2, h / 2);
         if (note.Busy) DrawSpinner(dc, new Point(x + pad + ring / 2, y + h / 2), ring / 2, 2 * scale);
         dc.DrawText(text, new Point(x + pad + lead, y + (h - text.Height) / 2));

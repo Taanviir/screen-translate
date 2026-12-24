@@ -28,6 +28,7 @@ public sealed class SnipSession
     readonly string _scope;
     readonly List<List<Item>> _waiting = [];
     readonly CancellationTokenSource _stop = new();
+    readonly TaskCompletionSource _closing = new();
     readonly List<Item> _items = [];
     int _running;
     List<Box> _lines = [], _unread = [];
@@ -44,6 +45,10 @@ public sealed class SnipSession
         _scope = TranslationMemory.ScopeOf(settings);
         (_from, _to) = (settings.Source, settings.Target);
         _filter = LanguageFilter.For(settings);
+        window.Bar.NameShortcuts(settings.CopyHotkey, settings.PeekHotkey);
+        window.Bar.Copying += () => Copy(all: true);
+        window.Bar.ShowingOriginal += _ => ShowOriginal(false);
+        window.Bar.Closing += () => _closing.TrySetResult();
     }
 
     public void Stop()
@@ -52,19 +57,31 @@ public sealed class SnipSession
         _window.Hide();
     }
 
-    /// <summary>Hides the translations while the original is wanted.</summary>
-    public void Peek(bool original) => _window.View.Visibility = original ? System.Windows.Visibility.Hidden : System.Windows.Visibility.Visible;
+    /// <param name="held">Whether the shortcut for it is down. Otherwise the button decides.</param>
+    public void ShowOriginal(bool held) => _window.View.Visibility = held || _window.Bar.IsOriginalShown ? System.Windows.Visibility.Hidden : System.Windows.Visibility.Visible;
 
-    /// <summary>The translation under the mouse, or all of them from top to bottom when the mouse is not on one.</summary>
-    public string TextToCopy()
+    /// <summary>Copies the translation under the mouse, or all of them from top to bottom when the mouse is not on one.</summary>
+    public void Copy(bool all = false)
+    {
+        if (TextToCopy(all) is not { Length: > 0 } text) return;
+        try
+        {
+            System.Windows.Forms.Clipboard.SetDataObject(text, copy: true, retryTimes: 5, retryDelay: 50);
+            if (_window.Bar.IsVisible) _window.Bar.ConfirmCopy();
+            else Notify("Copied");
+        }
+        catch (System.Runtime.InteropServices.ExternalException) { Notify("Another app is using the clipboard. Try again."); }
+    }
+
+    string TextToCopy(bool all)
     {
         var (x, y) = Native.Cursor();
         var shown = Layout.InReadingOrder(_items.Where(IsShown), i => i.Block);
-        var under = shown.Where(i => i.Block.Box.DistanceTo(x - _area.X, y - _area.Y) == 0).ToList();
+        var under = shown.Where(i => !all && i.Block.Box.DistanceTo(x - _area.X, y - _area.Y) == 0).ToList();
         return string.Join(Environment.NewLine, (under.Count > 0 ? under : shown).Select(i => i.Patch.Text));
     }
 
-    public async void Notify(string notice, int milliseconds = 1500)
+    async void Notify(string notice, int milliseconds = 1500)
     {
         _notice = notice;
         Redraw();
@@ -95,14 +112,23 @@ public sealed class SnipSession
         }
     }
 
-    /// <summary>Waits for Esc or a click anywhere. Losing the focus does not count, because other apps take it at any time.</summary>
+    /// <summary>
+    /// Waits for Esc, the button or a click beside the snip. A click on it only counts once there is nothing more to come and nothing to read. Losing the focus does not count, because other apps take it at any time.
+    /// </summary>
     async Task DismissedAsync()
     {
         // The first call only forgets the click that drew the area.
-        Native.WasDismissPressed();
-        do await Task.Delay(50, _stop.Token);
-        while (!Native.WasDismissPressed());
+        Native.Pressed();
+        while (!_closing.Task.IsCompleted)
+        {
+            await Task.WhenAny(_closing.Task, Task.Delay(50, _stop.Token));
+            _stop.Token.ThrowIfCancellationRequested();
+            var (escape, mouse) = Native.Pressed();
+            if (escape || mouse && Closes(Native.Cursor())) return;
+        }
     }
+
+    bool Closes((int X, int Y) click) => _status is { Busy: false } || !_window.IsOnSnip(click.X, click.Y);
 
     async Task ReadAsync(Task ready)
     {
@@ -225,6 +251,7 @@ public sealed class SnipSession
         if (_stop.IsCancellationRequested) return;
         var waiting = _unread.Concat(_items.Where(i => !i.Translated).Select(i => i.Block.Box)).ToList();
         _window.View.Show(_items.Where(IsShown).Select(i => i.Patch).ToList(), waiting, _notice != null ? new Note(_notice, false) : _status, _to.IsRightToLeft);
+        _window.ShowBar(_notice == null && _status == null);
     }
 
     static bool IsShown(Item i) => i.Patch.Text.Length > 0 && !i.Patch.Text.Equals(i.Block.Text, StringComparison.OrdinalIgnoreCase);

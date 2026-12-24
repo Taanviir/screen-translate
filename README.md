@@ -24,11 +24,11 @@ Uninstalling asks whether to delete the models and settings too.
 
 ## Use
 
-Press `Win+Shift+X` or double-click the tray icon. The screen freezes, like in the Snipping Tool. Click a window to translate all of it, or drag out an area. The text being translated is marked in blue, and a note beside the area says what the app is doing. The result stays until you press Esc or click.
+Press `Win+Shift+X` or double-click the tray icon. The screen freezes, like in the Snipping Tool. Click a window to translate all of it, or drag out an area. The text being translated is marked in blue, and a note beside the area says what the app is doing. When it is done, that note turns into three buttons: Copy, Original and Close. Esc or a click outside the area also closes it.
 
-While a translation is showing:
+These shortcuts work too:
 
-- `Ctrl+Alt+C` copies the translation under your mouse. If the mouse isn't on one, it copies all of them.
+- `Ctrl+Alt+C` copies the translation under your mouse. If the mouse isn't on one, it copies all of them, like the button.
 - Hold `Ctrl+Alt+O` to see the original.
 
 Right-click the tray icon to switch languages or open the settings. The language lists show the ones you used last and a few common ones; "More languages…" opens the settings, where you can also change the translator and the shortcuts.

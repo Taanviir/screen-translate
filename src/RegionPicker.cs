@@ -25,6 +25,7 @@ public sealed class RegionPicker : Window
     bool _isRehearsal;
 
     public PatchView View { get; } = new();
+    public SnipBar Bar { get; } = new();
 
     /// <summary>The area as it stands, relative to the monitor: the window under the mouse, then what is drawn.</summary>
     public event Action<Box>? Drawing;
@@ -42,7 +43,7 @@ public sealed class RegionPicker : Window
         Topmost = true;
         Cursor = Cursors.Cross;
         _picture = new DimmedPicture(screen);
-        Content = new System.Windows.Controls.Grid { Children = { _picture, View } };
+        Content = new System.Windows.Controls.Grid { Children = { _picture, View, Bar } };
     }
 
     /// <summary>Shows the window and waits for the area, in screen coordinates. Null when the user gave up.</summary>
@@ -130,6 +131,28 @@ public sealed class RegionPicker : Window
         View.Area = drawn;
         Cursor = Cursors.Arrow;
         _choice.SetResult(drawn.Offset(_monitor.X, _monitor.Y));
+    }
+
+    public void ShowBar(bool on)
+    {
+        Bar.Visibility = on ? Visibility.Visible : Visibility.Hidden;
+        if (!on) return;
+        const double Gap = 10;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        Bar.Margin = new Thickness();
+        Bar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double w = Bar.DesiredSize.Width * dpi.DpiScaleX, h = Bar.DesiredSize.Height * dpi.DpiScaleY;
+        var (x, y) = PatchView.Beside(View.Area, w, h, _monitor.W, _monitor.H, Gap * dpi.DpiScaleY);
+        Bar.Margin = new Thickness(x / dpi.DpiScaleX, y / dpi.DpiScaleY, 0, 0);
+    }
+
+    /// <summary>Whether a screen position is on the translated area or the buttons.</summary>
+    public bool IsOnSnip(int x, int y)
+    {
+        (x, y) = (x - _monitor.X, y - _monitor.Y);
+        var dpi = VisualTreeHelper.GetDpi(this);
+        return View.Area.DistanceTo(x, y) == 0
+            || Bar.IsVisible && new Rect(Bar.Margin.Left, Bar.Margin.Top, Bar.ActualWidth, Bar.ActualHeight).Contains(x / dpi.DpiScaleX, y / dpi.DpiScaleY);
     }
 
     void Mark(Box area)

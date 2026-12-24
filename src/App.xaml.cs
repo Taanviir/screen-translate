@@ -123,23 +123,12 @@ public partial class App : Application
         _window?.ShowLanguages();
     }
 
-    void Copy()
-    {
-        if (_session?.TextToCopy() is not { Length: > 0 } text) return;
-        try
-        {
-            Forms.Clipboard.SetDataObject(text, copy: true, retryTimes: 5, retryDelay: 50);
-            _session.Notify("Copied");
-        }
-        catch (System.Runtime.InteropServices.ExternalException) { _session.Notify("Another app is using the clipboard. Try again."); }
-    }
-
     async void Peek()
     {
         if (_session is not { } session) return;
-        session.Peek(true);
+        session.ShowOriginal(true);
         while (Native.IsDown(_settings.PeekHotkey.Key)) await Task.Delay(30);
-        session.Peek(false);
+        session.ShowOriginal(false);
     }
 
     async Task DownloadAsync()
@@ -176,7 +165,7 @@ public partial class App : Application
         if (message != WmHotkey) return 0;
         handled = true;
         if (id == SnipId) SnipAsync();
-        else if (id == CopyId) Copy();
+        else if (id == CopyId) _session?.Copy();
         else if (id == PeekId) Peek();
         return 0;
     }
