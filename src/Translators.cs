@@ -36,6 +36,7 @@ public interface ICloudTranslator : ITranslator
 public static class Translator
 {
     const int Attempts = 4;
+    static readonly TimeSpan Slow = TimeSpan.FromSeconds(2.5);
 
     public static ITranslator Create(Settings settings) => settings.Engine == Engine.Local ? new LocalTranslator()
         : new FallbackTranslator(Cloud(settings), () => new LocalTranslator(), () => Assets.MissingBytes(Engine.Local) == 0);
@@ -61,8 +62,7 @@ public static class Translator
     {
         for (int attempt = 1; ; attempt++)
         {
-            using var message = request();
-            using var response = await http.SendAsync(message, ct);
+            using var response = await SendAgainIfSlowAsync(http, request, ct);
             if (response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable) || attempt == Attempts)
                 return await ReadAsync(response, service, ct);
             await Task.Delay(TimeSpan.FromMilliseconds(400 << attempt), ct);
@@ -79,6 +79,19 @@ public static class Translator
             foreach (var (place, text) in places.Zip(await translate([.. places.Select(i => texts[i])], group.Key))) translated[place] = text;
         }));
         return translated;
+    }
+
+    /// <summary>A request now and then gets no answer for many seconds. A second one then usually does at once.</summary>
+    static async Task<HttpResponseMessage> SendAgainIfSlowAsync(HttpClient http, Func<HttpRequestMessage> request, CancellationToken ct)
+    {
+        var first = http.SendAsync(request(), ct);
+        if (await Task.WhenAny(first, Task.Delay(Slow, ct)) == first) return await first;
+        var second = http.SendAsync(request(), ct);
+        var sooner = await Task.WhenAny(first, second);
+        var other = sooner == first ? second : first;
+        if (!sooner.IsCompletedSuccessfully) return await other;
+        _ = other.ContinueWith(t => { if (t.IsCompletedSuccessfully) t.Result.Dispose(); else _ = t.Exception; }, TaskScheduler.Default);
+        return await sooner;
     }
 
     static async Task<JsonElement> ReadAsync(HttpResponseMessage response, string service, CancellationToken ct)
