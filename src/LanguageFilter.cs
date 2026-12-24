@@ -8,6 +8,8 @@ public sealed class LanguageFilter
     const double CloseCall = 0.6;
     readonly LanguageDetector? _detector;
     readonly Lingua.Language? _target;
+    readonly Language _to;
+    readonly HashSet<string?> _packs;
 
     static readonly Lock Building = new();
     static (string Languages, LanguageFilter Filter)? _last;
@@ -25,7 +27,10 @@ public sealed class LanguageFilter
     public LanguageFilter(IEnumerable<Language> from, Language to)
     {
         _target = Map(to);
-        var candidates = from.Select(Map).Append(_target).OfType<Lingua.Language>().Distinct().ToArray();
+        _to = to;
+        var sources = from.ToArray();
+        _packs = [.. sources.Select(l => l.Pack)];
+        var candidates = sources.Select(Map).Append(_target).OfType<Lingua.Language>().Distinct().ToArray();
         if (_target != null && candidates.Length > 1)
             _detector = LanguageDetectorBuilder.FromLanguages(candidates).WithLowAccuracyMode().Build();
     }
@@ -35,6 +40,7 @@ public sealed class LanguageFilter
         if (text.Count(char.IsLetter) < 2) return false;
         if (text.Contains("://") || text.Contains('@') && !text.Contains(' ')) return false;
         if (_detector == null) return true;
+        if (MixedText.SourceIn(text, _to) is { } mixedIn && _packs.Contains(mixedIn.Pack)) return true;
         var ranked = _detector.ComputeLanguageConfidenceValues(text);
         if (ranked.Count == 0) return true;
         return !ranked.TryGetValue(_target!.Value, out var target) || target < ranked.Values.Max() * CloseCall;

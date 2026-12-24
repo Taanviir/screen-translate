@@ -96,6 +96,11 @@ public sealed partial class Ocr
         var (read, packs) = ChooseScripts(starts, allowed, final);
         ReadWhole(Enumerable.Range(0, crops.Length).Where(i => starts[i].W < crops[i].W));
 
+        // Another script's model can win an English line on confidence, and then it skips the Chinese words in it.
+        var unfounded = Enumerable.Range(0, crops.Length).Where(i => packs[i] != Languages.Main && !read[i].Text.Any(c => c >= '\u0370' && char.IsLetterOrDigit(c))).ToArray();
+        foreach (int i in unfounded) packs[i] = Languages.Main;
+        ReadWhole(unfounded);
+
         if (allowed?.Contains(Languages.Arabic) == false) return read;
         // An Arabic line can have a number or a Latin name at its left end, and only its right end shows the script.
         var hidden = Enumerable.Range(0, crops.Length).Where(i => packs[i] == Languages.Main && starts[i].W < crops[i].W

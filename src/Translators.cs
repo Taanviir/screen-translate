@@ -66,6 +66,18 @@ public static class Translator
         }
     }
 
+    /// <summary>Names the source of mixed text. Left to guess, a service takes it for the target language and returns it as it was.</summary>
+    public static async Task<string[]> NamingSourcesAsync(IReadOnlyList<string> texts, Language? from, Language to, Func<string[], Language?, Task<string[]>> translate)
+    {
+        var translated = new string[texts.Count];
+        await Task.WhenAll(Enumerable.Range(0, texts.Count).GroupBy(i => from ?? MixedText.SourceIn(texts[i], to)).Select(async group =>
+        {
+            var places = group.ToArray();
+            foreach (var (place, text) in places.Zip(await translate([.. places.Select(i => texts[i])], group.Key))) translated[place] = text;
+        }));
+        return translated;
+    }
+
     static async Task<JsonElement> ReadAsync(HttpResponseMessage response, string service, CancellationToken ct)
     {
         if (!response.IsSuccessStatusCode)
@@ -308,7 +320,10 @@ public sealed class DeepLTranslator(string key) : ICloudTranslator
         return $"The key works. {left:N0} of {limit:N0} characters left.";
     }
 
-    public async Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct)
+    public Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct) =>
+        Translator.NamingSourcesAsync(texts, from, to, (some, source) => RequestAsync(some, source, to, ct));
+
+    async Task<string[]> RequestAsync(string[] texts, Language? from, Language to, CancellationToken ct)
     {
         var body = new Dictionary<string, object> { ["text"] = texts, ["target_lang"] = to.DeepLTarget };
         if (from != null) body["source_lang"] = from.DeepLSource;
@@ -347,7 +362,10 @@ public sealed class GoogleTranslator(string key) : ICloudTranslator
         return "The key works.";
     }
 
-    public async Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct)
+    public Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct) =>
+        Translator.NamingSourcesAsync(texts, from, to, (some, source) => RequestAsync(some, source, to, ct));
+
+    async Task<string[]> RequestAsync(string[] texts, Language? from, Language to, CancellationToken ct)
     {
         var body = new Dictionary<string, object> { ["q"] = texts, ["target"] = to.GoogleCode, ["format"] = "text" };
         if (from != null) body["source"] = from.GoogleCode;
