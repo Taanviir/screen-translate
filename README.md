@@ -62,18 +62,21 @@ Copy the whole `dist` folder to a Windows drive and run `ScreenTranslate.exe`.
 | DeepL | In the cloud, needs an API key | First 1,000,000 characters free, once |
 | Google Cloud Translation | In the cloud, needs an API key and a payment card | First 500,000 characters a month free |
 
-With DeepL or Google, the text on your screen leaves your PC. Windows encrypts the saved keys for your user account.
+With DeepL or Google, the text on your screen leaves your PC. Windows encrypts the saved keys for your user account. The settings check the key, and with DeepL show how many characters are left.
+
+When the cloud service fails, is offline or has no characters left, the app says so and uses the local model instead, if you have downloaded it. It tries the cloud service again after a minute.
 
 ## Limits
 
 - It can read the languages under "Translate from". It can translate into more, such as Hebrew, Bengali and Khmer, because the OCR has no model for those scripts.
-- Pick the source language if you know it. A full page of Russian takes about 2 seconds to read that way, and 3 to 5 seconds with automatic detection.
+- Tell it which languages you read, under "Look for" in the settings. With only Arabic and Chinese chosen, the first read of an Arabic page took 1.3 to 3.5 seconds. With any language allowed it took 5 to 9.
 - On an Intel Core Ultra 7 255H, the local model took 5 to 6 seconds to translate a screen with 20 pieces of text. The text nearest your mouse comes first. After that, a changed line takes about half a second. The model loads in 3 to 4 seconds, but the very first load took 45.
 - Reading runs on the CPU. The app remembers lines it has read, so scrolling costs little: a 1200x800 window with a scrolling log used 0.3 to 0.8 of a core, depending on what else was running. New text costs more, so translating an area is still lighter than the whole screen.
 - An area that keeps changing without needing translation is read less often. Foreign text that appears there can take up to 4 seconds longer to show.
 - Subtitles over moving video appear about half a second late, plus the time to translate them.
 - Menu items and buttons near each other are translated together, because a word like "Beenden" means little alone. A single word with nothing beside it can still come out wrong.
 - The app uses about 300 to 500 MB of memory while reading. The local model takes another 2.7 GB until it unloads. Pausing doesn't unload it.
+- Arabic numbers written as ٠ to ٩ can still be misread. On a test page with 64 of them, 55 were right.
 - Text already in your target language stays as it is.
 - Protected video and some exclusive fullscreen games capture as black, so there is nothing to read.
 - Screenshots and screen sharing don't show the translations, because the app hides its overlay from every capture, including its own.
@@ -81,10 +84,10 @@ With DeepL or Google, the text on your screen leaves your PC. Windows encrypts t
 ## How it works
 
 1. `Native.cs` captures the area and `Frame.cs` finds the tiles that changed.
-2. `Ocr.cs` reads those tiles with PP-OCR models on the CPU.
-3. `Layout.cs` joins wrapped lines into paragraphs and keeps menu items apart.
+2. `Ocr.cs` reads those tiles with PP-OCR models on the CPU. `Digits.cs` checks Arabic numbers against the digits in the Windows fonts.
+3. `Layout.cs` joins wrapped lines into paragraphs and keeps menu and list items apart.
 4. `LanguageFilter.cs` drops text that is already in the target language.
-5. `Translators.cs` translates each paragraph on its own and each group of menu items as one list. The local model runs in a private llama.cpp server that stops 10 minutes after the last use.
+5. `Translators.cs` translates each paragraph on its own and each group of menu items as one list. The cloud services get a whole page at once, because many small requests are slower and hit their limits. The local model runs in a private llama.cpp server that stops 10 minutes after the last use.
 6. `Patches.cs` finds the colours of the text and how much room its card or button has, and `Overlay.cs` draws the translation there.
 
 To test without the overlay, run it on a picture. It writes the picture and a log with timings:
@@ -92,6 +95,8 @@ To test without the overlay, run it on a picture. It writes the picture and a lo
 ```bash
 ScreenTranslate.exe --image in.png --out out.png --from ja --to en
 ```
+
+`--from ar,zh` looks for just those languages.
 
 Errors go to `%LOCALAPPDATA%\ScreenTranslate\errors.log`. The log never contains text from your screen.
 

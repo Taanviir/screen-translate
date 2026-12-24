@@ -17,6 +17,10 @@ static class TrayMenu
         return item;
     }
 
+    /// <summary>The languages in use and a few common ones.</summary>
+    public static IEnumerable<Language> Usual(IEnumerable<string?> used, Language[] all) =>
+        used.Concat(Common).Select(Languages.Find).OfType<Language>().Where(all.Contains).Distinct();
+
     /// <summary>Offers the languages in use and a few common ones. The full list is in the settings.</summary>
     public static MenuItem LanguageList(string text, Language? current, Language[] all, List<string> recent, bool canDetect, Action<Language?> pick, Action openSettings)
     {
@@ -27,8 +31,7 @@ static class TrayMenu
             menu.Items.Add(Item(SettingsWindow.AnyLanguage, () => pick(null), isChecked: current == null));
             menu.Items.Add(new Separator());
         }
-        var offered = recent.Concat(Common).Select(Languages.Find).Append(current).OfType<Language>().Where(all.Contains).Distinct();
-        foreach (var language in offered.OrderBy(l => l.Name, StringComparer.Ordinal))
+        foreach (var language in Usual(recent.Append(current?.Code), all).OrderBy(l => l.Name, StringComparer.Ordinal))
             menu.Items.Add(Item(language.Name, () => pick(language), isChecked: language == current));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("More languages…", openSettings));

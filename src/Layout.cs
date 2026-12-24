@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace ScreenTranslate;
 
 /// <summary>Text to translate as one unit: a label, or a paragraph that wrapped over several lines.</summary>
@@ -6,7 +8,7 @@ public sealed record TextBlock(string Text, Box Box, int LineHeight, int Lines)
     public bool IsRightToLeft => Text.Count(c => Bidi.HasRightToLeft(c.ToString())) * 2 > Text.Count(char.IsLetter);
 }
 
-public static class Layout
+public static partial class Layout
 {
     const int MostTogether = 10;
 
@@ -60,7 +62,7 @@ public static class Layout
             if (column != null) column.Add(line);
             else columns.Add([line]);
         }
-        return columns.SelectMany(SplitWhereNotWrapped).OrderBy(b => b.Box.Y).ToList();
+        return columns.SelectMany(SplitAtLargerGaps).SelectMany(SplitWhereNotWrapped).OrderBy(b => b.Box.Y).ToList();
     }
 
     /// <summary>One line is mostly in a script the other does not use at all, so they are not one paragraph.</summary>
@@ -79,31 +81,70 @@ public static class Layout
         int gap = below.Y - above.Bottom;
         bool aligned = Math.Abs(above.X - below.X) < height || Math.Abs(above.Right - below.Right) < height
             || Math.Abs(above.X + above.Right - below.X - below.Right) < height * 2;
-        return sameSize && gap > -height * 0.6 && gap < height * 0.5 && aligned && below.W > below.H && above.W > above.H;
+        return sameSize && gap > -height * 0.6 && gap < height * 1.2 && aligned && below.W > below.H && above.W > above.H;
     }
 
+    /// <summary>The lines of one paragraph are evenly spaced, so a larger gap separates a heading or the next paragraph.</summary>
+    static IEnumerable<List<TextLine>> SplitAtLargerGaps(List<TextLine> column)
+    {
+        var part = new List<TextLine> { column[0] };
+        if (column.Count > 1)
+        {
+            var gaps = column.Zip(column.Skip(1), (a, b) => b.Box.Y + b.Box.H / 2.0 - a.Box.Y - a.Box.H / 2.0).ToArray();
+            double most = gaps.Min() + column.Min(l => l.Box.H) * 0.35;
+            for (int i = 1; i < column.Count; i++)
+            {
+                if (gaps[i - 1] > most)
+                {
+                    yield return part;
+                    part = [];
+                }
+                part.Add(column[i]);
+            }
+        }
+        yield return part;
+    }
+
+    static bool IsWideGap(Box above, Box below) => below.Y - above.Bottom >= Math.Min(above.H, below.H) * 0.5;
+
     /// <summary>
-    /// A line wrapped only if the next line's first word would not have fitted after it. That keeps lists apart,
+    /// A line wrapped only if the next line's first word would not have fitted after it. That keeps most lists apart,
     /// as does treating columns too narrow for prose as menus.
     /// </summary>
     static IEnumerable<TextBlock> SplitWhereNotWrapped(List<TextLine> column)
     {
         int width = column.Max(l => l.Box.W);
         bool prose = column.Max(l => l.Text.Length) >= (IsUnspaced(column[0].Text) ? 10 : 24);
+        bool sentences = column.Any(l => SentenceMark().IsMatch(l.Text)), marked = column.Count(l => ListMark().IsMatch(l.Text)) > 1;
+        var wraps = column.Zip(column.Skip(1), (line, next) => prose && line.Box.W + FirstWordWidth(next) > width
+            && (!IsWideGap(line.Box, next.Box) || sentences && !SentenceEnd().IsMatch(line.Text)) && !(marked && ListMark().IsMatch(next.Text))).ToArray();
+        if (!sentences && !marked && IsList(column, wraps)) Array.Clear(wraps);
+
         var paragraph = new List<TextLine> { column[0] };
         for (int i = 1; i < column.Count; i++)
         {
-            var next = column[i];
-            bool wrapped = prose && column[i - 1].Box.W + FirstWordWidth(next) > width;
-            if (!wrapped)
+            if (!wraps[i - 1])
             {
                 yield return Join(paragraph);
                 paragraph = [];
             }
-            paragraph.Add(next);
+            paragraph.Add(column[i]);
         }
         yield return Join(paragraph);
     }
+
+    /// <summary>Items of about the same length look like a wrapped paragraph, but a paragraph that long has a comma or full stop somewhere.</summary>
+    static bool IsList(List<TextLine> column, bool[] wraps) => column.Count > 3
+        || column.Count == 3 && (wraps.Contains(false) || IsUnspaced(column[0].Text) || column.All(l => char.IsUpper(l.Text[0])));
+
+    [GeneratedRegex(@"[،؛؟。，、；！？]|\p{L}[.,;!?](\s|$)")]
+    private static partial Regex SentenceMark();
+
+    [GeneratedRegex(@"[.!?。！？؟]\s*$")]
+    private static partial Regex SentenceEnd();
+
+    [GeneratedRegex(@"^([•·▪●○◦‣*–-]\s?|\.\s|\(?(\d{1,2}|\p{L})[.)、]\s?)(?=[\p{L}\d])")]
+    private static partial Regex ListMark();
 
     static double FirstWordWidth(TextLine line)
     {

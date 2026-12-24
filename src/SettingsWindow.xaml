@@ -13,38 +13,41 @@
     <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <Grid.RowDefinitions>
-        <RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="Auto"/>
+        <RowDefinition Height="44"/><RowDefinition x:Name="LookForRow" Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="Auto"/>
         <RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/>
         <RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="44"/>
       </Grid.RowDefinitions>
       <Label Style="{StaticResource Field}" Target="{Binding ElementName=From}">Translate _from</Label>
-      <ComboBox x:Name="From" Grid.Column="1" VerticalAlignment="Center"/>
-      <Label Style="{StaticResource Field}" Grid.Row="1" Target="{Binding ElementName=To}">Translate _to</Label>
-      <ComboBox x:Name="To" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center"/>
-      <Label Style="{StaticResource Field}" Grid.Row="2" Target="{Binding ElementName=Service}">Translate _with</Label>
-      <ComboBox x:Name="Service" Grid.Row="2" Grid.Column="1" VerticalAlignment="Center" SelectionChanged="ServiceChanged">
+      <ComboBox x:Name="From" Grid.Column="1" VerticalAlignment="Center" SelectionChanged="FromChanged"/>
+      <Label Style="{StaticResource Field}" Grid.Row="1" Target="{Binding ElementName=LookFor}">_Look for</Label>
+      <Button x:Name="LookFor" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ChooseLookFor"/>
+      <Label Style="{StaticResource Field}" Grid.Row="2" Target="{Binding ElementName=To}">Translate _to</Label>
+      <ComboBox x:Name="To" Grid.Row="2" Grid.Column="1" VerticalAlignment="Center"/>
+      <Label Style="{StaticResource Field}" Grid.Row="3" Target="{Binding ElementName=Service}">Translate _with</Label>
+      <ComboBox x:Name="Service" Grid.Row="3" Grid.Column="1" VerticalAlignment="Center" SelectionChanged="ServiceChanged">
         <ComboBoxItem>This PC (private, works offline)</ComboBoxItem>
         <ComboBoxItem>DeepL</ComboBoxItem>
         <ComboBoxItem>Google Cloud Translation</ComboBoxItem>
       </ComboBox>
-      <StackPanel x:Name="KeyPanel" Grid.Row="3" Grid.Column="1" Margin="0,2,0,8">
+      <StackPanel x:Name="KeyPanel" Grid.Row="4" Grid.Column="1" Margin="0,2,0,8">
         <PasswordBox x:Name="ApiKey" AutomationProperties.Name="API key"/>
         <TextBlock x:Name="KeyHelp" TextWrapping="Wrap" Opacity="0.75" Margin="0,6,0,0"/>
+        <TextBlock x:Name="KeyState" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>
-      <Label Style="{StaticResource Field}" Grid.Row="4" Target="{Binding ElementName=ScreenKeys}">Whole _screen</Label>
-      <TextBox x:Name="ScreenKeys" Grid.Row="4" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
-      <Label Style="{StaticResource Field}" Grid.Row="5" Target="{Binding ElementName=RegionKeys}">Selected _area</Label>
-      <TextBox x:Name="RegionKeys" Grid.Row="5" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
-      <Label Style="{StaticResource Field}" Grid.Row="6" Target="{Binding ElementName=LastAreaKeys}">Same area a_gain</Label>
-      <TextBox x:Name="LastAreaKeys" Grid.Row="6" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
-      <Label Style="{StaticResource Field}" Grid.Row="7" Target="{Binding ElementName=SnipKeys}">S_nip once</Label>
-      <TextBox x:Name="SnipKeys" Grid.Row="7" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
-      <Label Style="{StaticResource Field}" Grid.Row="8" Target="{Binding ElementName=PauseKeys}">_Pause</Label>
-      <TextBox x:Name="PauseKeys" Grid.Row="8" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
-      <Label Style="{StaticResource Field}" Grid.Row="9" Target="{Binding ElementName=CopyKeys}">_Copy translation</Label>
-      <TextBox x:Name="CopyKeys" Grid.Row="9" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
-      <Label Style="{StaticResource Field}" Grid.Row="10" Target="{Binding ElementName=PeekKeys}">Hold for _original</Label>
-      <TextBox x:Name="PeekKeys" Grid.Row="10" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="5" Target="{Binding ElementName=ScreenKeys}">Whole _screen</Label>
+      <TextBox x:Name="ScreenKeys" Grid.Row="5" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="6" Target="{Binding ElementName=RegionKeys}">Selected _area</Label>
+      <TextBox x:Name="RegionKeys" Grid.Row="6" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="7" Target="{Binding ElementName=LastAreaKeys}">Same area a_gain</Label>
+      <TextBox x:Name="LastAreaKeys" Grid.Row="7" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="8" Target="{Binding ElementName=SnipKeys}">S_nip once</Label>
+      <TextBox x:Name="SnipKeys" Grid.Row="8" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="9" Target="{Binding ElementName=PauseKeys}">_Pause</Label>
+      <TextBox x:Name="PauseKeys" Grid.Row="9" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="10" Target="{Binding ElementName=CopyKeys}">_Copy translation</Label>
+      <TextBox x:Name="CopyKeys" Grid.Row="10" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
+      <Label Style="{StaticResource Field}" Grid.Row="11" Target="{Binding ElementName=PeekKeys}">Hold for _original</Label>
+      <TextBox x:Name="PeekKeys" Grid.Row="11" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey"/>
     </Grid>
     <TextBlock Opacity="0.75" TextWrapping="Wrap" Margin="0,4,0,0">Click a shortcut and press new keys to change it. Press any of the first three again to stop translating. A snip closes with Esc or a click. Copy takes the text under the mouse, or everything if the mouse isn't on a translation.</TextBlock>
     <CheckBox x:Name="Startup" Margin="0,16,0,0">Start with Windows</CheckBox>

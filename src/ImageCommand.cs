@@ -7,7 +7,7 @@ using System.Windows.Media.Imaging;
 
 namespace ScreenTranslate;
 
-/// <summary>Runs the pipeline on a picture: --image in.png --out out.png [--from ja] [--to en] [--ocr-only]. Writes a log beside the output.</summary>
+/// <summary>Runs the pipeline on a picture: --image in.png --out out.png [--from ja | --from ar,zh] [--to en] [--ocr-only]. Writes a log beside the output.</summary>
 static class ImageCommand
 {
     public static async Task<int> RunAsync(string[] args)
@@ -20,17 +20,18 @@ static class ImageCommand
             var picture = new FormatConvertedBitmap(BitmapFrame.Create(new Uri(Path.GetFullPath(Option("--image")!))), PixelFormats.Bgra32, null, 0);
             var frame = new Frame(new byte[picture.PixelWidth * picture.PixelHeight * 4], picture.PixelWidth, picture.PixelHeight);
             picture.CopyPixels(frame.Pixels, frame.W * 4, 0);
-            var from = Languages.Find(Option("--from"));
-            var to = Languages.Find(Option("--to") ?? "en")!;
+            var named = Option("--from")?.Split(',') ?? [];
+            var settings = new Settings { From = named is [var only] ? only : null, LookFor = [.. named], To = Option("--to") ?? "en" };
+            var (from, to) = (settings.Source, settings.Target);
 
             var ocr = new Ocr();
-            ocr.Read(frame, from?.Pack);
+            ocr.Read(frame, settings.Packs);
             var clock = Stopwatch.StartNew();
-            var lines = ocr.Read(frame, from?.Pack);
+            var lines = ocr.Read(frame, settings.Packs);
             log.AppendLine($"ocr {clock.ElapsedMilliseconds} ms, {lines.Count} lines");
             foreach (var line in lines) log.AppendLine($"  {line.Confidence:0.00} {line.Text}");
 
-            var filter = new LanguageFilter(from, to);
+            var filter = new LanguageFilter(settings.PossibleSources, to);
             filter.NeedsTranslation("warm up");
             clock.Restart();
             var all = Layout.Group(lines);

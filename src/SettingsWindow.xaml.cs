@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using Microsoft.Win32;
 
@@ -12,6 +13,7 @@ public partial class SettingsWindow : Window
     readonly Settings _settings;
     readonly Func<string?> _apply;
     readonly Dictionary<TextBox, Hotkey> _hotkeys;
+    readonly List<string> _lookFor;
     string _deepLKey, _googleKey;
     Engine _shown;
 
@@ -20,6 +22,7 @@ public partial class SettingsWindow : Window
     {
         (_settings, _apply) = (settings, apply);
         (_deepLKey, _googleKey) = (settings.DeepLKey, settings.GoogleKey);
+        _lookFor = settings.LookFor.Where(c => Languages.Find(c)?.Pack != null).ToList();
         InitializeComponent();
         From.ItemsSource = new object[] { AnyLanguage }.Concat(Languages.Readable).ToArray();
         To.ItemsSource = Languages.All;
@@ -34,6 +37,8 @@ public partial class SettingsWindow : Window
         using var run = Registry.CurrentUser.OpenSubKey(RunKey);
         Startup.IsChecked = run?.GetValue(RunName) != null;
         Service.SelectedIndex = (int)settings.Engine;
+        ShowLookFor();
+        if (settings.Engine != Engine.Local) CheckKey();
     }
 
     public void ShowLanguages()
@@ -48,6 +53,7 @@ public partial class SettingsWindow : Window
     {
         KeepKey();
         _shown = (Engine)Service.SelectedIndex;
+        KeyState.Text = "";
         ShowKey();
     }
 
@@ -84,6 +90,12 @@ public partial class SettingsWindow : Window
     void SaveClicked(object sender, RoutedEventArgs e)
     {
         KeepKey();
+        if (_shown != Engine.Local && ApiKey.Password.Trim().Length == 0)
+        {
+            Say("Paste your API key first.");
+            return;
+        }
+        _settings.LookFor = [.. _lookFor];
         _settings.SetLanguages((From.SelectedItem as Language)?.Code, ((Language)To.SelectedItem).Code);
         _settings.Engine = _shown;
         (_settings.DeepLKey, _settings.GoogleKey) = (_deepLKey, _googleKey);
@@ -97,6 +109,52 @@ public partial class SettingsWindow : Window
             else run.DeleteValue(RunName, throwOnMissingValue: false);
         }
         if (_apply() is { } problem) Say(problem);
-        else Close();
+        else if (_shown == Engine.Local) Close();
+        else
+        {
+            Say("Saved.");
+            CheckKey();
+        }
+    }
+
+    async void CheckKey()
+    {
+        KeyState.Text = "Checking the key…";
+        try
+        {
+            using var service = Translator.Cloud(_settings);
+            await service.PrepareAsync(default);
+            KeyState.Text = await service.CheckKeyAsync(default);
+        }
+        catch (InvalidOperationException e) { KeyState.Text = e.Message; }
+        catch (Exception e) when (e is System.Net.Http.HttpRequestException or OperationCanceledException) { KeyState.Text = "The key could not be checked, because there is no connection."; }
+    }
+
+    void FromChanged(object sender, SelectionChangedEventArgs e) => LookForRow.Height = new GridLength(From.SelectedItem is Language ? 0 : 44);
+
+    void ShowLookFor() => LookFor.Content = _lookFor.Count == 0 ? "Any language" : string.Join(", ", _lookFor.Select(c => Languages.Find(c)!.Name));
+
+    /// <summary>Languages already chosen or used come first.</summary>
+    void ChooseLookFor(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = LookFor, Placement = PlacementMode.Bottom, MaxHeight = 420 };
+        var any = new MenuItem { Header = "Any language", IsCheckable = true, IsChecked = _lookFor.Count == 0 };
+        any.Click += (_, _) => { _lookFor.Clear(); ShowLookFor(); };
+        menu.Items.Add(any);
+        menu.Items.Add(new Separator());
+        var first = TrayMenu.Usual(_lookFor.Concat(_settings.RecentLanguages), Languages.Readable).ToArray();
+        foreach (var language in first.Concat(Languages.Readable.Except(first)))
+        {
+            var item = new MenuItem { Header = language.Name, IsCheckable = true, IsChecked = _lookFor.Contains(language.Code), StaysOpenOnClick = true };
+            item.Click += (_, _) =>
+            {
+                if (item.IsChecked) _lookFor.Add(language.Code);
+                else _lookFor.Remove(language.Code);
+                any.IsChecked = _lookFor.Count == 0;
+                ShowLookFor();
+            };
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
     }
 }

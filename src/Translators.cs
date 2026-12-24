@@ -13,29 +13,57 @@ namespace ScreenTranslate;
 public interface ITranslator : IDisposable
 {
     int Parallelism { get; }
+
+    /// <summary>Whether to send many unrelated texts in one request. A cloud service answers those sooner than many small requests.</summary>
+    bool TakesWholePages => false;
+
+    /// <summary>What went wrong with the chosen service while another one does the work, or null.</summary>
+    string? Problem => null;
+
     Task PrepareAsync(CancellationToken ct);
 
     /// <param name="texts">One text, or several short labels such as menu items that make sense of each other.</param>
     Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct);
 }
 
+public interface ICloudTranslator : ITranslator
+{
+    /// <summary>Asks the service about the key without translating anything.</summary>
+    /// <returns>What to tell the user when the key works.</returns>
+    Task<string> CheckKeyAsync(CancellationToken ct);
+}
+
 public static class Translator
 {
-    public static ITranslator Create(Settings settings) => settings.Engine switch
-    {
-        Engine.DeepL => new DeepLTranslator(settings.DeepLKey),
-        Engine.Google => new GoogleTranslator(settings.GoogleKey),
-        _ => new LocalTranslator(),
-    };
+    const int Attempts = 4;
 
-    public static async Task<JsonElement> ReadAsync(HttpResponseMessage response, string service, CancellationToken ct)
+    public static ITranslator Create(Settings settings) => settings.Engine == Engine.Local ? new LocalTranslator()
+        : new FallbackTranslator(Cloud(settings), () => new LocalTranslator(), () => Assets.MissingBytes(Engine.Local) == 0);
+
+    public static ICloudTranslator Cloud(Settings settings) =>
+        settings.Engine == Engine.DeepL ? new DeepLTranslator(settings.DeepLKey) : new GoogleTranslator(settings.GoogleKey);
+
+    /// <summary>Sends a request, and again after a pause when the service is too busy.</summary>
+    public static async Task<JsonElement> SendAsync(HttpClient http, Func<HttpRequestMessage> request, string service, CancellationToken ct)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            using var message = request();
+            using var response = await http.SendAsync(message, ct);
+            if (response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable) || attempt == Attempts)
+                return await ReadAsync(response, service, ct);
+            await Task.Delay(TimeSpan.FromMilliseconds(400 << attempt), ct);
+        }
+    }
+
+    static async Task<JsonElement> ReadAsync(HttpResponseMessage response, string service, CancellationToken ct)
     {
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException((int)response.StatusCode switch
             {
-                400 or 401 or 403 => $"{service} rejected the request. Check the API key in Settings.",
-                429 => $"{service} is rate limiting. Wait a moment.",
-                456 => $"The {service} quota is used up.",
+                400 or 401 or 403 => $"{service} does not accept the API key. Check it in Settings.",
+                429 => $"{service} is too busy.",
+                456 => $"The {service} characters are used up.",
                 var code => $"{service} returned error {code}.",
             });
         return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
@@ -173,49 +201,146 @@ public sealed class LocalTranslator : ITranslator
     }
 }
 
-public sealed class DeepLTranslator(string key) : ITranslator
+/// <summary>Uses a cloud service, and this PC whenever that fails.</summary>
+public sealed class FallbackTranslator(ITranslator cloud, Func<ITranslator> createLocal, Func<bool> canRunLocally) : ITranslator
+{
+    static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(1);
+    readonly Lock _creating = new();
+    ITranslator? _local;
+    DateTime _failedAt;
+
+    public string? Problem { get; private set; }
+
+    bool UseLocal => Problem != null && DateTime.UtcNow - _failedAt < RetryAfter;
+
+    public int Parallelism => UseLocal ? Local.Parallelism : cloud.Parallelism;
+
+    public bool TakesWholePages => !UseLocal && cloud.TakesWholePages;
+
+    ITranslator Local
+    {
+        get { lock (_creating) return _local ??= createLocal(); }
+    }
+
+    public async Task PrepareAsync(CancellationToken ct)
+    {
+        if (UseLocal) await Local.PrepareAsync(ct);
+        else
+            try { await cloud.PrepareAsync(ct); }
+            catch (Exception e) when (CanReplace(e, ct)) { await Local.PrepareAsync(ct); }
+    }
+
+    public async Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct)
+    {
+        if (!UseLocal)
+            try
+            {
+                var translated = await cloud.TranslateAsync(texts, from, to, ct);
+                Problem = null;
+                return translated;
+            }
+            catch (Exception e) when (CanReplace(e, ct)) { }
+
+        await Local.PrepareAsync(ct);
+        // These may have been put together for the cloud service. To the local model a list means menu items.
+        using var free = new SemaphoreSlim(Local.Parallelism);
+        return cloud.TakesWholePages ? await Task.WhenAll(texts.Select(OneAsync)) : await Local.TranslateAsync(texts, from, to, ct);
+
+        async Task<string> OneAsync(string text)
+        {
+            await free.WaitAsync(ct);
+            try { return (await Local.TranslateAsync([text], from, to, ct))[0]; }
+            finally { free.Release(); }
+        }
+    }
+
+    bool CanReplace(Exception e, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || !canRunLocally()) return false;
+        ErrorLog.Write("cloud translation", e);
+        _failedAt = DateTime.UtcNow;
+        Problem = e switch
+        {
+            HttpRequestException => "No connection to the translation service.",
+            OperationCanceledException => "The translation service did not answer in time.",
+            _ => e.Message,
+        };
+        return true;
+    }
+
+    public void Dispose()
+    {
+        cloud.Dispose();
+        _local?.Dispose();
+    }
+}
+
+public sealed class DeepLTranslator(string key) : ICloudTranslator
 {
     readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
     readonly string _host = key.EndsWith(":fx") ? "https://api-free.deepl.com" : "https://api.deepl.com";
 
-    public int Parallelism => 6;
+    public int Parallelism => 2;
+
+    public bool TakesWholePages => true;
 
     public Task PrepareAsync(CancellationToken ct) =>
         key.Length > 0 ? Task.CompletedTask : throw new InvalidOperationException("Add a DeepL API key in Settings.");
+
+    public async Task<string> CheckKeyAsync(CancellationToken ct)
+    {
+        var usage = await SendAsync(HttpMethod.Get, "/v2/usage", null, ct);
+        long limit = usage.GetProperty("character_limit").GetInt64(), left = Math.Max(0, limit - usage.GetProperty("character_count").GetInt64());
+        return $"The key works. {left:N0} of {limit:N0} characters left.";
+    }
 
     public async Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct)
     {
         var body = new Dictionary<string, object> { ["text"] = texts, ["target_lang"] = to.DeepLTarget };
         if (from != null) body["source_lang"] = from.DeepLSource;
-        using var request = new HttpRequestMessage(HttpMethod.Post, _host + "/v2/translate") { Content = JsonContent.Create(body) };
-        request.Headers.Authorization = new AuthenticationHeaderValue("DeepL-Auth-Key", key);
-        using var response = await _http.SendAsync(request, ct);
-        var result = await Translator.ReadAsync(response, "DeepL", ct);
+        var result = await SendAsync(HttpMethod.Post, "/v2/translate", body, ct);
         return result.GetProperty("translations").EnumerateArray().Select(t => t.GetProperty("text").GetString()!).ToArray();
     }
+
+    Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct) => Translator.SendAsync(_http, () => new(method, _host + path)
+    {
+        Headers = { Authorization = new AuthenticationHeaderValue("DeepL-Auth-Key", key) },
+        Content = body == null ? null : JsonContent.Create(body),
+    }, "DeepL", ct);
 
     public void Dispose() => _http.Dispose();
 }
 
-public sealed class GoogleTranslator(string key) : ITranslator
+public sealed class GoogleTranslator(string key) : ICloudTranslator
 {
     readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
 
-    public int Parallelism => 6;
+    public int Parallelism => 2;
+
+    public bool TakesWholePages => true;
 
     public Task PrepareAsync(CancellationToken ct) =>
         key.Length > 0 ? Task.CompletedTask : throw new InvalidOperationException("Add a Google Cloud API key in Settings.");
+
+    public async Task<string> CheckKeyAsync(CancellationToken ct)
+    {
+        await SendAsync(HttpMethod.Get, "/languages", null, ct);
+        return "The key works.";
+    }
 
     public async Task<string[]> TranslateAsync(IReadOnlyList<string> texts, Language? from, Language to, CancellationToken ct)
     {
         var body = new Dictionary<string, object> { ["q"] = texts, ["target"] = to.GoogleCode, ["format"] = "text" };
         if (from != null) body["source"] = from.GoogleCode;
-        using var request = new HttpRequestMessage(HttpMethod.Post, "https://translation.googleapis.com/language/translate/v2") { Content = JsonContent.Create(body) };
-        request.Headers.Add("X-goog-api-key", key);
-        using var response = await _http.SendAsync(request, ct);
-        var result = await Translator.ReadAsync(response, "Google", ct);
+        var result = await SendAsync(HttpMethod.Post, "", body, ct);
         return result.GetProperty("data").GetProperty("translations").EnumerateArray().Select(t => t.GetProperty("translatedText").GetString()!).ToArray();
     }
+
+    Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct) => Translator.SendAsync(_http, () => new(method, "https://translation.googleapis.com/language/translate/v2" + path)
+    {
+        Headers = { { "X-goog-api-key", key } },
+        Content = body == null ? null : JsonContent.Create(body),
+    }, "Google", ct);
 
     public void Dispose() => _http.Dispose();
 }

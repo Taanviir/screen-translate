@@ -19,6 +19,9 @@ public sealed class LiveSession
 
     const int MergeWithin = 48;
 
+    /// <summary>The most texts DeepL takes in one request.</summary>
+    const int LargestPage = 50;
+
     sealed record Pending(Box Box, List<Box> Tiles, TimeSpan First, TimeSpan Last);
     sealed record History(int DullReads, TimeSpan ReadAt, TimeSpan RestUntil, TimeSpan UsefulUntil, TimeSpan Took);
 
@@ -43,6 +46,7 @@ public sealed class LiveSession
     readonly Ocr _ocr;
     readonly ITranslator _translator;
     readonly Language? _from;
+    readonly string[]? _packs;
     readonly Language _to;
     readonly LanguageFilter _filter;
     readonly Dictionary<string, string> _cache;
@@ -52,14 +56,14 @@ public sealed class LiveSession
     readonly List<Item> _items = [];
     readonly Dictionary<Box, History> _tiles = [];
     readonly Stopwatch _clock = Stopwatch.StartNew();
-    string? _status, _error, _notice;
+    string? _status, _error, _notice, _problem;
     TaskCompletionSource? _paused;
 
     public LiveSession(Box area, bool border, Ocr ocr, ITranslator translator, Settings settings, Dictionary<string, string> cache, Frame? still = null)
     {
         (_area, _border, _ocr, _translator, _cache, _still) = (area, border, ocr, translator, cache, still);
-        (_from, _to) = (settings.Source, settings.Target);
-        _filter = new LanguageFilter(_from, _to);
+        (_from, _to, _packs) = (settings.Source, settings.Target, settings.Packs);
+        _filter = new LanguageFilter(settings.PossibleSources, _to);
         _overlay = new OverlayWindow(area, still);
     }
 
@@ -92,11 +96,11 @@ public sealed class LiveSession
         return string.Join(Environment.NewLine, (under.Count > 0 ? under : shown).Select(i => i.Patch.Text));
     }
 
-    public async void Notify(string notice)
+    public async void Notify(string notice, int milliseconds = 1500)
     {
         _notice = notice;
         Redraw();
-        await Task.Delay(1500);
+        await Task.Delay(milliseconds);
         if (_notice != notice) return;
         _notice = null;
         Redraw();
@@ -233,7 +237,7 @@ public sealed class LiveSession
             area = wider;
         }
 
-        var blocks = await Task.Run(() => Layout.Group(_ocr.Read(frame.Crop(area), _from?.Pack, ct))
+        var blocks = await Task.Run(() => Layout.Group(_ocr.Read(frame.Crop(area), _packs, ct))
             .Select(b => b with { Box = b.Box.Offset(area.X, area.Y) })
             .Where(b => _filter.NeedsTranslation(b.Text)).ToList(), ct);
 
@@ -251,7 +255,8 @@ public sealed class LiveSession
             added.Add(new Item(block, patch, Patches.InkOf(frame, Core(block), fore)));
         }
         _items.AddRange(added);
-        _waiting.AddRange(Layout.Batch(added.Where(i => !ShowKnown(i)), i => i.Block)
+        var unknown = added.Where(i => !ShowKnown(i));
+        _waiting.AddRange((_translator.TakesWholePages ? unknown.Chunk(LargestPage).Select(c => c.ToList()) : Layout.Batch(unknown, i => i.Block))
             .Select(items => new Job(items, CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))));
         _ = StartWaitingAsync(ready);
         UpdateStatus(ready);
@@ -307,6 +312,11 @@ public sealed class LiveSession
                 item.Translated = true;
             }
             _error = null;
+            if (_translator.Problem != _problem)
+            {
+                _problem = _translator.Problem;
+                if (_problem != null) Notify($"{_problem} Translating on this PC instead.", 6000);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception e) { Fail(e, job.Items); }

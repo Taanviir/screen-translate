@@ -32,6 +32,9 @@ public sealed class Settings
 
     public string? From { get; set; }
     public string To { get; set; } = "en";
+
+    /// <summary>The languages to look for when From is not set. Empty means any.</summary>
+    public List<string> LookFor { get; set; } = [];
     public Engine Engine { get; set; } = Engine.Local;
     public Hotkey ScreenHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.T);
     public Hotkey RegionHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.R);
@@ -51,6 +54,12 @@ public sealed class Settings
     [JsonIgnore] public string GoogleKey { get => Decrypt(GoogleKeyEncrypted); set => GoogleKeyEncrypted = Encrypt(value); }
     [JsonIgnore] public Language Target => Languages.Find(To) ?? Languages.Find("en")!;
     [JsonIgnore] public Language? Source => Languages.Find(From);
+    [JsonIgnore] public Language[] PossibleSources => Source is { } source ? [source]
+        : LookFor.Select(Languages.Find).OfType<Language>().ToArray() is { Length: > 0 } chosen ? chosen : Languages.Readable;
+
+    /// <summary>The text recognizers to try. The main one always takes part, because it reads the English around the rest.</summary>
+    [JsonIgnore] public string[]? Packs => Source is { } source ? [source.Pack!]
+        : LookFor.Count == 0 ? null : [.. PossibleSources.Select(l => l.Pack!).Prepend(Languages.Main).Distinct()];
 
     public void SetLanguages(string? from, string to)
     {

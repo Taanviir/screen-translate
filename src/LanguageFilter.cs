@@ -9,11 +9,11 @@ public sealed class LanguageFilter
     readonly LanguageDetector? _detector;
     readonly Lingua.Language? _target;
 
-    public LanguageFilter(Language? from, Language to)
+    /// <param name="from">The languages the text can be in.</param>
+    public LanguageFilter(IEnumerable<Language> from, Language to)
     {
         _target = Map(to);
-        var candidates = (from != null ? [Map(from)] : Languages.Readable.Select(Map))
-            .Append(_target).OfType<Lingua.Language>().Distinct().ToArray();
+        var candidates = from.Select(Map).Append(_target).OfType<Lingua.Language>().Distinct().ToArray();
         if (_target != null && candidates.Length > 1)
             _detector = LanguageDetectorBuilder.FromLanguages(candidates).WithLowAccuracyMode().Build();
     }
