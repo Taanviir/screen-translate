@@ -11,57 +11,37 @@
     </Style>
   </Window.Resources>
   <StackPanel Margin="20,12,20,20">
-    <TabControl>
-      <TabItem Header="Translation">
-        <Grid Margin="0,12,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition/></Grid.ColumnDefinitions>
-          <Grid.RowDefinitions>
-            <RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/>
-          </Grid.RowDefinitions>
-          <Label Style="{StaticResource Field}" Target="{Binding ElementName=From}">Translate _from</Label>
-          <ComboBox x:Name="From" Grid.Column="1" VerticalAlignment="Center" SelectionChanged="FromChanged"/>
-          <Label Style="{StaticResource Field}" Grid.Row="1" Target="{Binding ElementName=LookFor}">_Look for</Label>
-          <Button x:Name="LookFor" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ChooseLookFor"/>
-          <Label Style="{StaticResource Field}" Grid.Row="2" Target="{Binding ElementName=To}">Translate _to</Label>
-          <ComboBox x:Name="To" Grid.Row="2" Grid.Column="1" VerticalAlignment="Center"/>
-          <Label Style="{StaticResource Field}" Grid.Row="3" Target="{Binding ElementName=Service}">Translate _with</Label>
-          <ComboBox x:Name="Service" Grid.Row="3" Grid.Column="1" VerticalAlignment="Center" SelectionChanged="ServiceChanged"
-                    ToolTip="DeepL and Google get the text on your screen. With This PC it stays here.">
-            <ComboBoxItem>This PC (private, works offline)</ComboBoxItem>
-            <ComboBoxItem>DeepL</ComboBoxItem>
-            <ComboBoxItem>Google Cloud Translation</ComboBoxItem>
-          </ComboBox>
-          <Label x:Name="KeyLabel" Style="{StaticResource Field}" Grid.Row="4" Target="{Binding ElementName=ApiKey}">API _key</Label>
-          <DockPanel x:Name="KeyPanel" Grid.Row="4" Grid.Column="1" VerticalAlignment="Center">
-            <Button x:Name="TestButton" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Stretch" Click="TestClicked">T_est</Button>
-            <PasswordBox x:Name="ApiKey" PasswordChanged="KeyChanged"/>
-          </DockPanel>
-          <TextBlock x:Name="KeyState" Grid.Row="5" Grid.RowSpan="2" Grid.Column="1" TextWrapping="Wrap" Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"/>
-        </Grid>
-      </TabItem>
-      <TabItem Header="Shortcuts">
-        <Grid Margin="0,12,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition/></Grid.ColumnDefinitions>
-          <Grid.RowDefinitions>
-            <RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/>
-          </Grid.RowDefinitions>
-          <Label Style="{StaticResource Field}" Target="{Binding ElementName=ScreenKeys}" ToolTip="Press it again to stop.">Whole _screen</Label>
-          <TextBox x:Name="ScreenKeys" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
-          <Label Style="{StaticResource Field}" Grid.Row="1" Target="{Binding ElementName=RegionKeys}" ToolTip="Press it again to stop.">Selected _area</Label>
-          <TextBox x:Name="RegionKeys" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
-          <Label Style="{StaticResource Field}" Grid.Row="2" Target="{Binding ElementName=LastAreaKeys}" ToolTip="Press it again to stop.">Same area a_gain</Label>
-          <TextBox x:Name="LastAreaKeys" Grid.Row="2" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
-          <Label Style="{StaticResource Field}" Grid.Row="3" Target="{Binding ElementName=SnipKeys}" ToolTip="Close the snip with Esc or a click.">S_nip once</Label>
-          <TextBox x:Name="SnipKeys" Grid.Row="3" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
-          <Label Style="{StaticResource Field}" Grid.Row="4" Target="{Binding ElementName=PauseKeys}">_Pause</Label>
-          <TextBox x:Name="PauseKeys" Grid.Row="4" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
-          <Label Style="{StaticResource Field}" Grid.Row="5" Target="{Binding ElementName=CopyKeys}" ToolTip="Copies the text under the mouse, or everything if the mouse isn't on a translation.">_Copy translation</Label>
-          <TextBox x:Name="CopyKeys" Grid.Row="5" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
-          <Label Style="{StaticResource Field}" Grid.Row="6" Target="{Binding ElementName=PeekKeys}">Hold for _original</Label>
-          <TextBox x:Name="PeekKeys" Grid.Row="6" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
-        </Grid>
-      </TabItem>
-    </TabControl>
+    <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/>
+        <RowDefinition Height="12"/><RowDefinition Height="42"/><RowDefinition Height="42"/><RowDefinition Height="42"/>
+      </Grid.RowDefinitions>
+      <Label Style="{StaticResource Field}" Target="{Binding ElementName=From}">Translate _from</Label>
+      <ComboBox x:Name="From" Grid.Column="1" VerticalAlignment="Center" SelectionChanged="FromChanged"/>
+      <Label Style="{StaticResource Field}" Grid.Row="1" Target="{Binding ElementName=LookFor}">_Look for</Label>
+      <Button x:Name="LookFor" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="ChooseLookFor"/>
+      <Label Style="{StaticResource Field}" Grid.Row="2" Target="{Binding ElementName=To}">Translate _to</Label>
+      <ComboBox x:Name="To" Grid.Row="2" Grid.Column="1" VerticalAlignment="Center"/>
+      <Label Style="{StaticResource Field}" Grid.Row="3" Target="{Binding ElementName=Service}">Translate _with</Label>
+      <ComboBox x:Name="Service" Grid.Row="3" Grid.Column="1" VerticalAlignment="Center" SelectionChanged="ServiceChanged"
+                ToolTip="DeepL and Google get the text on your screen. With This PC it stays here.">
+        <ComboBoxItem>This PC (private, works offline)</ComboBoxItem>
+        <ComboBoxItem>DeepL</ComboBoxItem>
+        <ComboBoxItem>Google Cloud Translation</ComboBoxItem>
+      </ComboBox>
+      <Label x:Name="KeyLabel" Style="{StaticResource Field}" Grid.Row="4" Target="{Binding ElementName=ApiKey}">API _key</Label>
+      <DockPanel x:Name="KeyPanel" Grid.Row="4" Grid.Column="1" VerticalAlignment="Center">
+        <Button x:Name="TestButton" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Stretch" Click="TestClicked">T_est</Button>
+        <PasswordBox x:Name="ApiKey" PasswordChanged="KeyChanged"/>
+      </DockPanel>
+      <Label Style="{StaticResource Field}" Grid.Row="6" Target="{Binding ElementName=SnipKeys}" ToolTip="Close the snip with Esc or a click.">S_nip</Label>
+      <TextBox x:Name="SnipKeys" Grid.Row="6" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
+      <Label Style="{StaticResource Field}" Grid.Row="7" Target="{Binding ElementName=CopyKeys}" ToolTip="Copies the text under the mouse, or everything if the mouse isn't on a translation.">_Copy translation</Label>
+      <TextBox x:Name="CopyKeys" Grid.Row="7" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
+      <Label Style="{StaticResource Field}" Grid.Row="8" Target="{Binding ElementName=PeekKeys}">Hold for _original</Label>
+      <TextBox x:Name="PeekKeys" Grid.Row="8" Grid.Column="1" VerticalAlignment="Center" IsReadOnly="True" PreviewKeyDown="RecordHotkey" GotKeyboardFocus="AskForKeys" LostKeyboardFocus="ShowKeys"/>
+    </Grid>
     <TextBlock x:Name="Message" TextWrapping="Wrap" MinHeight="20" Margin="0,8,0,8" AutomationProperties.LiveSetting="Polite"/>
     <DockPanel>
       <Button x:Name="SaveButton" DockPanel.Dock="Right" MinWidth="96" IsDefault="True" Style="{DynamicResource AccentButtonStyle}" Click="SaveClicked">Save</Button>

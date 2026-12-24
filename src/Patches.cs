@@ -100,37 +100,6 @@ public static class Patches
         return (background, foreground);
     }
 
-    /// <summary>The pixels in the text's own colour, or null when too few stand out to recognise the text by.</summary>
-    public static bool[]? InkOf(Frame frame, Box box, Color ink)
-    {
-        var mask = new bool[box.W * box.H];
-        int count = 0;
-        for (int y = 0; y < box.H; y++)
-            for (int x = 0; x < box.W; x++)
-            {
-                int i = ((box.Y + y) * frame.W + box.X + x) * 4;
-                if (Distance(ink, Color.FromRgb(frame.Pixels[i + 2], frame.Pixels[i + 1], frame.Pixels[i])) > SameInk) continue;
-                mask[y * box.W + x] = true;
-                count++;
-            }
-        return count < mask.Length / 50 || count > mask.Length / 2 ? null : mask;
-    }
-
-    /// <summary>True when the text is still there, whatever happened to the picture behind it.</summary>
-    public static bool IsInkThere(Frame frame, Box box, Color ink, bool[] before)
-    {
-        if (InkOf(frame, box, ink) is not { } now) return false;
-        int was = 0, still = 0, total = 0;
-        for (int i = 0; i < now.Length; i++)
-        {
-            if (before[i]) was++;
-            if (now[i]) total++;
-            if (before[i] && now[i]) still++;
-        }
-        return still >= was * 0.75 && total <= was * 2;
-    }
-
-    const int SameInk = 70 * 70;
     const int MinimumContrast = 140 * 140;
 
     readonly record struct Tone(int Count, long R, long G, long B)

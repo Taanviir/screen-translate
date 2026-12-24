@@ -30,8 +30,6 @@ public partial class SettingsWindow : Window
         ShowLanguages();
         _hotkeys = new()
         {
-            [ScreenKeys] = settings.ScreenHotkey, [RegionKeys] = settings.RegionHotkey,
-            [LastAreaKeys] = settings.LastAreaHotkey, [PauseKeys] = settings.PauseHotkey,
             [SnipKeys] = settings.SnipHotkey, [CopyKeys] = settings.CopyHotkey, [PeekKeys] = settings.PeekHotkey,
         };
         foreach (var (box, hotkey) in _hotkeys) box.Text = hotkey.ToString();
@@ -39,7 +37,7 @@ public partial class SettingsWindow : Window
         Startup.IsChecked = run?.GetValue(RunName) != null;
         Service.SelectedIndex = (int)settings.Engine;
         ShowLookFor();
-        if (settings.Engine != Engine.Local) CheckKey();
+        if (settings.Engine != Engine.Local) CheckKey("");
     }
 
     public void ShowLanguages()
@@ -73,7 +71,7 @@ public partial class SettingsWindow : Window
     void KeyChanged(object sender, RoutedEventArgs e)
     {
         _check.Cancel();
-        KeyState.Text = "";
+        Say("");
         TestButton.IsEnabled = ApiKey.Password.Trim().Length > 0;
     }
 
@@ -110,10 +108,7 @@ public partial class SettingsWindow : Window
         _settings.SetLanguages((From.SelectedItem as Language)?.Code, ((Language)To.SelectedItem).Code);
         _settings.Engine = _shown;
         (_settings.DeepLKey, _settings.GoogleKey) = (_deepLKey, _googleKey);
-        (_settings.ScreenHotkey, _settings.RegionHotkey) = (_hotkeys[ScreenKeys], _hotkeys[RegionKeys]);
-        (_settings.LastAreaHotkey, _settings.PauseHotkey) = (_hotkeys[LastAreaKeys], _hotkeys[PauseKeys]);
-        _settings.SnipHotkey = _hotkeys[SnipKeys];
-        (_settings.CopyHotkey, _settings.PeekHotkey) = (_hotkeys[CopyKeys], _hotkeys[PeekKeys]);
+        (_settings.SnipHotkey, _settings.CopyHotkey, _settings.PeekHotkey) = (_hotkeys[SnipKeys], _hotkeys[CopyKeys], _hotkeys[PeekKeys]);
         using (var run = Registry.CurrentUser.CreateSubKey(RunKey))
         {
             if (Startup.IsChecked == true) run.SetValue(RunName, $"\"{Environment.ProcessPath}\" --background");
@@ -121,23 +116,21 @@ public partial class SettingsWindow : Window
         }
         if (_apply() is { } problem) Say(problem);
         else if (_shown == Engine.Local) Close();
-        else
-        {
-            Say("Saved.");
-            CheckKey();
-        }
+        else CheckKey("Saved. ");
     }
 
-    void TestClicked(object sender, RoutedEventArgs e) => CheckKey();
+    void TestClicked(object sender, RoutedEventArgs e) => CheckKey("");
 
     /// <summary>Tries the key in the box, saved or not.</summary>
-    async void CheckKey()
+    /// <param name="before">What to say in front of the result.</param>
+    async void CheckKey(string before)
     {
         KeepKey();
         _check.Cancel();
         _check = new();
         var ct = _check.Token;
-        KeyState.Text = "Testing…";
+        var testing = before + "Testing…";
+        Say(testing);
         string result;
         try
         {
@@ -146,7 +139,8 @@ public partial class SettingsWindow : Window
         }
         catch (InvalidOperationException e) { result = e.Message; }
         catch (Exception e) when (e is System.Net.Http.HttpRequestException or OperationCanceledException) { result = "Not connected. Check your internet connection."; }
-        if (!ct.IsCancellationRequested) KeyState.Text = result;
+        // Anything said in the meantime, such as a shortcut that is taken, matters more.
+        if (!ct.IsCancellationRequested && Message.Text == testing) Say(before + result);
     }
 
     void FromChanged(object sender, SelectionChangedEventArgs e) => LookFor.IsEnabled = !(From.SelectedItem is Language);

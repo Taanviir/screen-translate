@@ -36,16 +36,11 @@ public sealed class Settings
     /// <summary>The languages to look for when From is not set. Empty means any.</summary>
     public List<string> LookFor { get; set; } = [];
     public Engine Engine { get; set; } = Engine.Local;
-    public Hotkey ScreenHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.T);
-    public Hotkey RegionHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.R);
     public Hotkey CopyHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.C);
     public Hotkey PeekHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.O);
-    public Hotkey LastAreaHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift, Key.R);
-    public Hotkey PauseHotkey { get; set; } = new(ModifierKeys.Control | ModifierKeys.Alt, Key.P);
 
     /// <summary>Without Alt, because pressing that closes an open menu before it can be snipped.</summary>
     public Hotkey SnipHotkey { get; set; } = new(ModifierKeys.Windows | ModifierKeys.Shift, Key.X);
-    public Box? LastArea { get; set; }
     public List<string> RecentLanguages { get; set; } = [];
     public string? DeepLKeyEncrypted { get; set; }
     public string? GoogleKeyEncrypted { get; set; }

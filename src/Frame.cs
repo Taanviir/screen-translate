@@ -21,24 +21,6 @@ public readonly record struct Box(int X, int Y, int W, int H)
         return new Box(x, y, Math.Max(Right, o.Right) - x, Math.Max(Bottom, o.Bottom) - y);
     }
 
-    /// <summary>Joins boxes closer than <paramref name="gap"/>, so changes far apart stay separate.</summary>
-    public static List<Box> Merge(IEnumerable<Box> boxes, int gap)
-    {
-        var merged = new List<Box>();
-        foreach (var box in boxes)
-        {
-            var joined = box;
-            int near;
-            while ((near = merged.FindIndex(m => m.Intersects(new Box(joined.X - gap, joined.Y - gap, joined.W + 2 * gap, joined.H + 2 * gap)))) >= 0)
-            {
-                joined = joined.Union(merged[near]);
-                merged.RemoveAt(near);
-            }
-            merged.Add(joined);
-        }
-        return merged;
-    }
-
     public Box Grow(int by, int width, int height)
     {
         int x = Math.Max(0, X - by), y = Math.Max(0, Y - by);
@@ -49,8 +31,6 @@ public readonly record struct Box(int X, int Y, int W, int H)
 /// <summary>A BGRA image, four bytes per pixel, no row padding.</summary>
 public sealed record Frame(byte[] Pixels, int W, int H)
 {
-    const int Tile = 32;
-
     public Frame Crop(Box b)
     {
         var result = new byte[b.W * b.H * 4];
@@ -123,40 +103,5 @@ public sealed record Frame(byte[] Pixels, int W, int H)
                     result[(y * w + x) * 4 + c] = (byte)((Pixels[i] + Pixels[i + 4] + Pixels[i + W * 4] + Pixels[i + W * 4 + 4] + 2) / 4);
                 }
         return new Frame(result, w, h);
-    }
-
-    public bool Differs(Frame previous, Box box)
-    {
-        for (int y = box.Y; y < box.Bottom; y++)
-        {
-            int start = (y * W + box.X) * 4;
-            if (!Pixels.AsSpan(start, box.W * 4).SequenceEqual(previous.Pixels.AsSpan(start, box.W * 4))) return true;
-        }
-        return false;
-    }
-
-    /// <summary>Tiles that differ from <paramref name="previous"/>, ignoring changes as thin as a blinking caret.</summary>
-    public List<Box> ChangedTiles(Frame previous)
-    {
-        var changed = new List<Box>();
-        for (int ty = 0; ty < H; ty += Tile)
-            for (int tx = 0; tx < W; tx += Tile)
-            {
-                int tw = Math.Min(Tile, W - tx), th = Math.Min(Tile, H - ty), first = int.MaxValue, last = -1;
-                for (int y = ty; y < ty + th; y++)
-                {
-                    int start = (y * W + tx) * 4;
-                    var a = Pixels.AsSpan(start, tw * 4);
-                    var b = previous.Pixels.AsSpan(start, tw * 4);
-                    int same = a.CommonPrefixLength(b);
-                    if (same == a.Length) continue;
-                    int end = a.Length - 1;
-                    while (a[end] == b[end]) end--;
-                    first = Math.Min(first, same / 4);
-                    last = Math.Max(last, end / 4);
-                }
-                if (last - first >= 3) changed.Add(new Box(tx, ty, tw, th));
-            }
-        return changed;
     }
 }

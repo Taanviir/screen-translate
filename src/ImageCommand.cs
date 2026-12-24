@@ -80,7 +80,7 @@ static class ImageCommand
         var view = new PatchView();
         var dpi = VisualTreeHelper.GetDpi(view);
         var size = new Size(picture.PixelWidth / dpi.DpiScaleX, picture.PixelHeight / dpi.DpiScaleY);
-        view.Show(patches, [], null, rightToLeft, border: false);
+        view.Show(patches, [], null, rightToLeft);
         view.Measure(size);
         view.Arrange(new Rect(size));
         view.UpdateLayout();

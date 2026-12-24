@@ -8,7 +8,7 @@ namespace ScreenTranslate;
 
 public partial class App : Application
 {
-    const int ScreenId = 1, RegionId = 2, CopyId = 3, PeekId = 4, LastAreaId = 5, PauseId = 6, SnipId = 7, WmHotkey = 0x0312;
+    const int SnipId = 1, CopyId = 2, PeekId = 3, WmHotkey = 0x0312;
     static readonly TimeSpan UnloadAfter = TimeSpan.FromMinutes(10);
 
     readonly Settings _settings = Settings.Load();
@@ -16,9 +16,8 @@ public partial class App : Application
     readonly TranslationMemory _memory = new();
     readonly Forms.NotifyIcon _tray = new() { Text = "Screen Translate" };
     readonly DispatcherTimer _idle = new() { Interval = UnloadAfter };
-    System.Drawing.Icon? _idleIcon, _activeIcon, _pausedIcon;
     ITranslator? _translator;
-    LiveSession? _session;
+    SnipSession? _session;
     SettingsWindow? _window;
     HwndSource? _messages;
     EventWaitHandle? _showRequest;
@@ -45,12 +44,9 @@ public partial class App : Application
         ThreadPool.RegisterWaitForSingleObject(_showRequest, (_, _) => Dispatcher.BeginInvoke(OpenSettings), null, Timeout.Infinite, executeOnlyOnce: false);
 
         using (var icon = GetResourceStream(new Uri("app.ico", UriKind.Relative)).Stream)
-            _idleIcon = new System.Drawing.Icon(icon, Forms.SystemInformation.SmallIconSize);
-        _activeIcon = Native.WithDot(_idleIcon, System.Drawing.Color.FromArgb(0x16, 0xA3, 0x4A));
-        _pausedIcon = Native.WithDot(_idleIcon, System.Drawing.Color.FromArgb(0xF5, 0x9E, 0x0B));
+            _tray.Icon = new System.Drawing.Icon(icon, Forms.SystemInformation.SmallIconSize);
         _tray.MouseUp += (_, click) => { if (click.Button == Forms.MouseButtons.Right) TrayMenu.Show(BuildMenu(), _messages!.Handle); };
-        _tray.DoubleClick += (_, _) => OpenSettings();
-        ShowState();
+        _tray.DoubleClick += (_, _) => SnipFromTrayAsync();
         _tray.Visible = true;
 
         _messages = new HwndSource(new HwndSourceParameters("ScreenTranslate.Hotkeys") { WindowStyle = 0 });
@@ -83,65 +79,32 @@ public partial class App : Application
         WarmUp();
 
         var hwnd = _messages!.Handle;
-        Native.Unregister(hwnd, ScreenId);
-        Native.Unregister(hwnd, RegionId);
-        Native.Unregister(hwnd, LastAreaId);
         Native.Unregister(hwnd, SnipId);
         var taken = new List<string>();
-        foreach (var (id, hotkey) in new[] { (ScreenId, _settings.ScreenHotkey), (RegionId, _settings.RegionHotkey), (LastAreaId, _settings.LastAreaHotkey), (SnipId, _settings.SnipHotkey),
-                     (CopyId, _settings.CopyHotkey), (PeekId, _settings.PeekHotkey), (PauseId, _settings.PauseHotkey) })
+        foreach (var (id, hotkey) in new[] { (SnipId, _settings.SnipHotkey), (CopyId, _settings.CopyHotkey), (PeekId, _settings.PeekHotkey) })
             if (!Native.Register(hwnd, id, hotkey)) taken.Add(hotkey.ToString());
         ReleaseSessionHotkeys();
         return taken.Count == 0 ? null : $"{string.Join(" and ", taken)} is already in use. Choose a different shortcut.";
     }
 
-    /// <summary>These only do something while translating, so other apps keep those keys the rest of the time.</summary>
+    /// <summary>These only do something while a translation is showing, so other apps keep those keys the rest of the time.</summary>
     void ReleaseSessionHotkeys()
     {
         Native.Unregister(_messages!.Handle, CopyId);
         Native.Unregister(_messages.Handle, PeekId);
-        Native.Unregister(_messages.Handle, PauseId);
     }
 
-    void ShowState()
+    /// <summary>The menu or the tray has to be gone before the screen freezes, or it is in the picture.</summary>
+    async void SnipFromTrayAsync()
     {
-        bool on = _session != null, paused = _session is { IsPaused: true };
-        _tray.Icon = paused ? _pausedIcon : on ? _activeIcon : _idleIcon;
-        _tray.Text = paused ? "Screen Translate: paused" : on ? "Screen Translate: translating" : "Screen Translate";
-    }
-
-    void TogglePause()
-    {
-        _session?.TogglePause();
-        ShowState();
-    }
-
-    void ToggleLastArea()
-    {
-        if (_settings.LastArea is { } area && Native.IsOnScreen(area))
-        {
-            if (!StopSession()) Start(area, border: true);
-        }
-        else ToggleRegion();
+        await Task.Delay(200);
+        SnipAsync();
     }
 
     ContextMenu BuildMenu()
     {
         var menu = new ContextMenu();
-        if (_session == null)
-        {
-            menu.Items.Add(TrayMenu.Item("Translate screen", ToggleScreen, _settings.ScreenHotkey));
-            menu.Items.Add(TrayMenu.Item("Translate area…", ToggleRegion, _settings.RegionHotkey));
-            if (_settings.LastArea is { } area && Native.IsOnScreen(area))
-                menu.Items.Add(TrayMenu.Item("Translate the same area again", ToggleLastArea, _settings.LastAreaHotkey));
-            // The menu has to be gone before the screen freezes, or it is in the picture.
-            menu.Items.Add(TrayMenu.Item("Snip and translate once…", async () => { await Task.Delay(200); SnipAsync(); }, _settings.SnipHotkey));
-        }
-        else
-        {
-            menu.Items.Add(TrayMenu.Item("Stop translating", () => StopSession(), _settings.ScreenHotkey));
-            menu.Items.Add(TrayMenu.Item(_session.IsPaused ? "Resume" : "Pause", TogglePause, _settings.PauseHotkey));
-        }
+        menu.Items.Add(TrayMenu.Item("Snip and translate…", SnipFromTrayAsync, _settings.SnipHotkey));
         menu.Items.Add(new Separator());
         menu.Items.Add(TrayMenu.LanguageList("Translate from", _settings.Source, Languages.Readable, _settings.RecentLanguages, true,
             l => SwitchLanguages(l?.Code, _settings.To), OpenSettings));
@@ -155,12 +118,9 @@ public partial class App : Application
 
     void SwitchLanguages(string? from, string to)
     {
-        var running = _session;
-        StopSession();
         _settings.SetLanguages(from, to);
         _settings.Save();
         _window?.ShowLanguages();
-        if (running != null) Start(running.Area, running.Border);
     }
 
     void Copy()
@@ -193,7 +153,7 @@ public partial class App : Application
         {
             await Task.Run(() => Assets.DownloadAsync(_settings.Engine, new Progress<string>(Report), current.Token));
             if (current != _download) return;
-            Report($"Ready. Press {_settings.ScreenHotkey} to translate the screen.");
+            Report($"Ready. Press {_settings.SnipHotkey} to translate a window.");
             _downloadStatus = null;
             WarmUp();
         }
@@ -215,39 +175,15 @@ public partial class App : Application
     {
         if (message != WmHotkey) return 0;
         handled = true;
-        if (id == ScreenId) ToggleScreen();
-        else if (id == RegionId) ToggleRegion();
+        if (id == SnipId) SnipAsync();
         else if (id == CopyId) Copy();
         else if (id == PeekId) Peek();
-        else if (id == LastAreaId) ToggleLastArea();
-        else if (id == PauseId) TogglePause();
-        else if (id == SnipId) SnipAsync();
         return 0;
-    }
-
-    void ToggleScreen()
-    {
-        if (!StopSession()) Start(Native.MonitorUnderCursor(), border: false);
-    }
-
-    async void ToggleRegion()
-    {
-        if (_picking || StopSession()) return;
-        _picking = true;
-        var area = await new RegionPicker(Native.MonitorUnderCursor(), Native.Windows()).PickAsync();
-        _picking = false;
-        if (area is not { } chosen) return;
-        _settings.LastArea = chosen;
-        _settings.Save();
-        Start(chosen, border: true);
     }
 
     async void SnipAsync()
     {
-        if (_picking) return;
-        bool close = _session is { IsSnip: true };
-        StopSession();
-        if (close || !IsReady()) return;
+        if (_picking || StopSession() || !IsReady()) return;
         var monitor = Native.MonitorUnderCursor();
         var windows = Native.Windows();
         var screen = Native.Capture(monitor);
@@ -258,16 +194,13 @@ public partial class App : Application
         var translator = _translator;
         _ = Task.Run(() => translator.PrepareAsync(default)).ContinueWith(t => t.Exception);
         _picking = true;
-        var window = new RegionPicker(monitor, windows, screen);
+        var window = new RegionPicker(monitor, screen, windows);
         window.Drawing += early.AimAt;
         var area = await window.PickAsync();
         _picking = false;
-        if (area is { } chosen) Start(chosen, border: false, new Snip(screen.Crop(chosen.Offset(-monitor.X, -monitor.Y)), early, window));
-        else
-        {
-            early.Stop();
-            _idle.Start();
-        }
+        if (area is { } chosen) await TranslateAsync(new SnipSession(chosen, screen.Crop(chosen.Offset(-monitor.X, -monitor.Y)), early, window, translator, _settings, _memory));
+        else early.Stop();
+        if (_session == null) _idle.Start();
     }
 
     bool IsReady()
@@ -299,33 +232,25 @@ public partial class App : Application
         _session.Stop();
         _session = null;
         ReleaseSessionHotkeys();
-        ShowState();
         return true;
     }
 
-    async void Start(Box area, bool border, Snip? snip = null)
+    async Task TranslateAsync(SnipSession session)
     {
-        if (!IsReady()) return;
-        _idle.Stop();
-        _translator ??= Translator.Create(_settings);
+        _session = session;
         Native.Register(_messages!.Handle, CopyId, _settings.CopyHotkey);
         Native.Register(_messages.Handle, PeekId, _settings.PeekHotkey);
-        if (snip == null) Native.Register(_messages.Handle, PauseId, _settings.PauseHotkey);
-        var session = _session = new LiveSession(area, border, _ocr, _translator, _settings, _memory, snip);
-        ShowState();
         try { await session.RunAsync(); }
         catch (Exception e)
         {
-            ErrorLog.Write("live session", e);
+            ErrorLog.Write("snip", e);
             _tray.ShowBalloonTip(6000, "Screen Translate stopped", e.Message, Forms.ToolTipIcon.Error);
         }
+        _ = _memory.SaveAsync();
         // A new session may have started while this one was winding down.
-        if (_session != null && _session != session) return;
+        if (_session != session) return;
         _session = null;
         ReleaseSessionHotkeys();
-        ShowState();
-        _ = _memory.SaveAsync();
-        _idle.Start();
     }
 
     void UnloadTranslator()

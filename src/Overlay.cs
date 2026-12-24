@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Windows;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 
@@ -24,16 +23,16 @@ public sealed class PatchView : FrameworkElement
     IReadOnlyCollection<Box> _waiting = [];
     Brush? _pulse;
     Note? _note;
-    bool _rightToLeft, _border;
+    bool _rightToLeft;
 
-    /// <summary>The part of the view that is translated, or null for all of it. Patches are placed relative to it.</summary>
-    public Box? Area { get; set; }
+    /// <summary>The part of the view that is translated. Patches are placed relative to it.</summary>
+    public Box Area { get; set; }
 
     /// <param name="waiting">Where text has been found that is not translated yet.</param>
-    public void Show(IReadOnlyCollection<Patch> patches, IReadOnlyCollection<Box> waiting, Note? note, bool rightToLeft, bool border)
+    public void Show(IReadOnlyCollection<Patch> patches, IReadOnlyCollection<Box> waiting, Note? note, bool rightToLeft)
     {
         _pulse = waiting.Count == 0 ? null : _pulse ?? Pulsing();
-        (_patches, _waiting, _note, _rightToLeft, _border) = (patches, waiting, note, rightToLeft, border);
+        (_patches, _waiting, _note, _rightToLeft) = (patches, waiting, note, rightToLeft);
         InvalidateVisual();
     }
 
@@ -58,14 +57,11 @@ public sealed class PatchView : FrameworkElement
     {
         var dpi = VisualTreeHelper.GetDpi(this);
         dc.PushTransform(new ScaleTransform(1 / dpi.DpiScaleX, 1 / dpi.DpiScaleY));
-        double width = ActualWidth * dpi.DpiScaleX, height = ActualHeight * dpi.DpiScaleY;
-        var area = Area is { } a ? new Rect(a.X, a.Y, a.W, a.H) : new Rect(0, 0, width, height);
-        if (_border) dc.DrawRectangle(null, new Pen(new SolidColorBrush(Accent), 2), new Rect(area.X + 1, area.Y + 1, Math.Max(0, area.Width - 2), Math.Max(0, area.Height - 2)));
-        dc.PushTransform(new TranslateTransform(area.X, area.Y));
+        dc.PushTransform(new TranslateTransform(Area.X, Area.Y));
         foreach (var box in _waiting) dc.DrawRoundedRectangle(_pulse, null, new Rect(box.X, box.Y, box.W, box.H), 3, 3);
         foreach (var patch in _patches) Draw(dc, patch);
         dc.Pop();
-        if (_note != null) DrawNote(dc, _note, area, width, height, dpi.DpiScaleY);
+        if (_note != null) DrawNote(dc, _note, ActualWidth * dpi.DpiScaleX, ActualHeight * dpi.DpiScaleY, dpi.DpiScaleY);
         dc.Pop();
     }
 
@@ -107,18 +103,17 @@ public sealed class PatchView : FrameworkElement
         }
     }
 
-    /// <summary>Beside the area when the view is larger than that, so it covers no text. The size follows the scale of the screen.</summary>
-    void DrawNote(DrawingContext dc, Note note, Rect area, double width, double height, double scale)
+    /// <summary>Beside the area where there is room, so it covers no text. The size follows the scale of the screen.</summary>
+    void DrawNote(DrawingContext dc, Note note, double width, double height, double scale)
     {
         double gap = 10 * scale, pad = 12 * scale, ring = note.Busy ? 12 * scale : 0, lead = note.Busy ? ring + 8 * scale : 0;
         var text = Format(note.Text, 14 * scale, Brushes.White);
         text.FlowDirection = FlowDirection.LeftToRight;
-        text.MaxTextWidth = Math.Max(60, (Area == null ? width : Math.Min(width, 520 * scale)) - 2 * (gap + pad) - lead);
+        text.MaxTextWidth = Math.Max(60, Math.Min(width, 520 * scale) - 2 * (gap + pad) - lead);
         double w = text.Width + lead + 2 * pad, h = text.Height + 12 * scale;
-        double x = Math.Clamp(area.X + (area.Width - w) / 2, 0, Math.Max(0, width - w));
-        double y = Area == null ? gap
-            : area.Bottom + gap + h <= height ? area.Bottom + gap
-            : area.Y - gap - h >= 0 ? area.Y - gap - h : area.Bottom - gap - h;
+        double x = Math.Clamp(Area.X + (Area.W - w) / 2, 0, Math.Max(0, width - w));
+        double y = Area.Bottom + gap + h <= height ? Area.Bottom + gap
+            : Area.Y - gap - h >= 0 ? Area.Y - gap - h : Area.Bottom - gap - h;
         dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xF2, 0x1F, 0x1F, 0x23)), null, new Rect(x, y, w, h), h / 2, h / 2);
         if (note.Busy) DrawSpinner(dc, new Point(x + pad + ring / 2, y + h / 2), ring / 2, 2 * scale);
         dc.DrawText(text, new Point(x + pad + lead, y + (h - text.Height) / 2));
@@ -141,45 +136,4 @@ public sealed class PatchView : FrameworkElement
 
     FormattedText Format(string text, double size, Brush brush) =>
         new(text, CultureInfo.CurrentUICulture, _rightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight, Font, size, brush, 1);
-}
-
-/// <summary>A window that a session draws its translations in.</summary>
-public interface IOverlay
-{
-    PatchView View { get; }
-    void Show();
-    void Hide();
-    void Close();
-}
-
-/// <summary>Holds the patches over the live screen and lets clicks through.</summary>
-public sealed class OverlayWindow : Window, IOverlay
-{
-    readonly Box _area;
-
-    public PatchView View { get; } = new();
-
-    public OverlayWindow(Box area)
-    {
-        _area = area;
-        Title = "Screen Translate overlay";
-        WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.NoResize;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
-        ShowInTaskbar = false;
-        ShowActivated = false;
-        Topmost = true;
-        IsHitTestVisible = false;
-        Content = View;
-    }
-
-    protected override void OnSourceInitialized(EventArgs e)
-    {
-        base.OnSourceInitialized(e);
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (!Native.MakeOverlay(hwnd))
-            throw new InvalidOperationException("Screen Translate needs Windows 10 version 2004 or later.");
-        Native.Place(hwnd, _area, activate: false);
-    }
 }

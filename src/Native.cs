@@ -21,13 +21,9 @@ static partial class Native
     [LibraryImport("user32.dll")] private static partial nint GetDC(nint hwnd);
     [LibraryImport("user32.dll")] private static partial int ReleaseDC(nint hwnd, nint dc);
     [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static partial nint GetWindowLongPtr(nint hwnd, int index);
-    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static partial nint SetWindowLongPtr(nint hwnd, int index, nint value);
-    [LibraryImport("user32.dll", SetLastError = true)] private static partial int SetWindowDisplayAffinity(nint hwnd, uint affinity);
     [LibraryImport("user32.dll")] private static partial int SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, uint flags);
     [LibraryImport("user32.dll")] private static partial int RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
     [LibraryImport("user32.dll")] private static partial int UnregisterHotKey(nint hwnd, int id);
-    [LibraryImport("user32.dll")] private static partial nint MonitorFromRect(in Rect rect, uint flags);
-    [LibraryImport("user32.dll")] private static partial int DestroyIcon(nint icon);
     [LibraryImport("user32.dll")] private static partial int SetForegroundWindow(nint hwnd);
     [LibraryImport("user32.dll")] private static partial short GetAsyncKeyState(int key);
     [LibraryImport("user32.dll")] private static partial nint GetTopWindow(nint parent);
@@ -84,34 +80,6 @@ static partial class Native
         return (p.X, p.Y);
     }
 
-    /// <summary>False when the monitor the area was on is gone or smaller now.</summary>
-    public static bool IsOnScreen(Box area)
-    {
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        var monitor = MonitorFromRect(new Rect { L = area.X, T = area.Y, R = area.Right, B = area.Bottom }, 0);
-        if (monitor == 0 || GetMonitorInfo(monitor, ref info) == 0) return false;
-        var m = info.Monitor;
-        return area.X >= m.L && area.Y >= m.T && area.Right <= m.R && area.Bottom <= m.B;
-    }
-
-    /// <summary>The icon with a coloured dot in its corner.</summary>
-    public static System.Drawing.Icon WithDot(System.Drawing.Icon icon, System.Drawing.Color colour)
-    {
-        using var picture = icon.ToBitmap();
-        using (var g = System.Drawing.Graphics.FromImage(picture))
-        using (var edge = new System.Drawing.SolidBrush(System.Drawing.Color.White))
-        using (var fill = new System.Drawing.SolidBrush(colour))
-        {
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            float size = picture.Width * 0.56f, at = picture.Width - size, rim = picture.Width / 16f;
-            g.FillEllipse(edge, at, at, size - 0.5f, size - 0.5f);
-            g.FillEllipse(fill, at + rim, at + rim, size - 0.5f - 2 * rim, size - 0.5f - 2 * rim);
-        }
-        var handle = picture.GetHicon();
-        try { return (System.Drawing.Icon)System.Drawing.Icon.FromHandle(handle).Clone(); }
-        finally { DestroyIcon(handle); }
-    }
-
     public static Box MonitorUnderCursor()
     {
         GetCursorPos(out var p);
@@ -144,15 +112,6 @@ static partial class Native
             DeleteDC(memory);
             ReleaseDC(0, screen);
         }
-    }
-
-    /// <summary>Lets clicks through and keeps the window out of screen captures, ours included.</summary>
-    public static bool MakeOverlay(nint hwnd)
-    {
-        const int ExStyle = -20, Transparent = 0x20, ToolWindow = 0x80, Layered = 0x80000, NoActivate = 0x8000000;
-        const uint ExcludeFromCapture = 0x11;
-        SetWindowLongPtr(hwnd, ExStyle, GetWindowLongPtr(hwnd, ExStyle) | Transparent | ToolWindow | Layered | NoActivate);
-        return SetWindowDisplayAffinity(hwnd, ExcludeFromCapture) != 0;
     }
 
     /// <summary>Keeps a window that is open out of sight.</summary>
